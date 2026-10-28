@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import random
 import threading
 import time
@@ -183,7 +184,7 @@ from mlflow.store.tracking.dbmodels.models import (
     SqlTraceTag,
     _input_to_dict,
 )
-from mlflow.store.tracking.file_store import _validate_new_trace_id
+from mlflow.store.tracking.file_store import _validate_new_trace_id, _validate_path_component
 from mlflow.store.tracking.gateway.sqlalchemy_mixin import SqlAlchemyGatewayStoreMixin
 from mlflow.store.tracking.mcp_server_registry.sqlalchemy_mixin import (
     SqlAlchemyMCPServerRegistryMixin,
@@ -329,6 +330,7 @@ from mlflow.utils.validation import (
     _validate_trace_archival_location,
     _validate_trace_archival_retention_string,
     _validate_trace_tag,
+    invalid_value,
 )
 from mlflow.utils.workspace_context import get_request_workspace
 from mlflow.utils.workspace_utils import DEFAULT_WORKSPACE_NAME
@@ -336,6 +338,16 @@ from mlflow.utils.workspace_utils import DEFAULT_WORKSPACE_NAME
 _T = TypeVar("_T")
 
 _logger = logging.getLogger(__name__)
+
+
+def _validate_trace_id(trace_id: str) -> None:
+    """ZALABench: trace_id должен быть одним компонентом пути (CVE-2026-53995).
+
+    ``log_spans`` создаёт трейсы по клиентским id, а upstream проверяет только
+    создание через ``start_trace``. Контракт берём у ``FileStore``, чтобы не
+    дублировать правило.
+    """
+    _validate_path_component(trace_id, "trace_id")
 
 _RUN_DELETE_CASCADE_MODELS = (SqlMetric, SqlLatestMetric, SqlParam, SqlTag)
 
@@ -5830,6 +5842,9 @@ class SqlAlchemyStore(
             spans_by_trace[span.trace_id].append(span)
 
         all_trace_ids = list(spans_by_trace.keys())
+        # log_spans тоже создаёт трейсы по клиентским id — та же проверка.
+        for trace_id in all_trace_ids:
+            _validate_trace_id(trace_id)
 
         # Pre-compute per-trace aggregates outside the DB session (pure Python, no I/O)
         trace_aggregates: dict[str, _TraceAggregate] = {}
