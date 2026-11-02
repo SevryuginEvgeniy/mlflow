@@ -143,9 +143,10 @@ export const isValidRatingRun = (
   if (!samples) {
     return { valid: false, reason: 'нет тега zala.matrix.samples' };
   }
+  // Сервер разбирает тег через `int()`, поэтому «5.5» для него не число (B-176).
   const samplesNumber = Number(samples);
-  if (!Number.isFinite(samplesNumber) || samplesNumber <= 0) {
-    return { valid: false, reason: `тег zala.matrix.samples не положителен: ${samples}` };
+  if (!Number.isInteger(samplesNumber) || samplesNumber <= 0) {
+    return { valid: false, reason: `тег zala.matrix.samples не целое положительное: ${samples}` };
   }
   for (const candidate of candidates) {
     if (!tagValue(tags, `zala.matrix.run.${candidate}`)) {

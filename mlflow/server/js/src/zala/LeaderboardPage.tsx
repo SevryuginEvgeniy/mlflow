@@ -503,16 +503,13 @@ export const LeaderboardPage = (): JSX.Element => {
     if (loading) {
       return <Spinner />;
     }
-    // Легенда объясняет число — она нужна и в пустом состоянии (B-174).
-    if (rows.length === 0) {
-      return (
-        <>
-          {renderLegend()}
-          {renderRatingBody()}
-        </>
-      );
-    }
-    return renderRatingBody();
+    // Легенда объясняет число и нужна в любом состоянии, включая пустое (B-174, B-175).
+    return (
+      <>
+        {renderLegend()}
+        {renderRatingBody()}
+      </>
+    );
   };
 
   const renderRatingBody = (): JSX.Element => {
