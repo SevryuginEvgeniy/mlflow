@@ -5,7 +5,7 @@
  * подпись строки, схлопывание дублей, порядок строк, разбор абсолютных
  * метрик и сравнимость по штампу судьи. Компонент и сеть — не здесь.
  */
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, jest, afterEach } from '@jest/globals';
 
 import {
   absoluteCell,
@@ -13,6 +13,7 @@ import {
   collapseDuplicates,
   computeCalls,
   formatNumber,
+  hasJudgeArtifacts,
   isCeilingSaturated,
   isComparable,
   isValidRatingRun,
@@ -294,5 +295,30 @@ describe('parseRatingRows: строки только с конечным рей�
   it('кандидат без конечного рейтинга в строки не попадает', () => {
     const metrics = { ...VALID_METRICS, 'zala.rating.DS-CLUSTER': 'NaN' as unknown as number };
     expect(parseRatingRows(metrics, VALID_TAGS).map((row) => row.candidateId)).toEqual(['GLM-CLUSTER']);
+  });
+});
+
+describe('hasJudgeArtifacts: вкладка судей видна только при артефактах', () => {
+  const run = (tags: Record<string, string>) => ({ runId: 'r', startTime: 1, metrics: {}, tags });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('артефакт отдаётся — вкладка нужна', async () => {
+    global.fetch = jest.fn(async () => ({ ok: true })) as unknown as typeof fetch;
+    expect(await hasJudgeArtifacts(run({ 'zala.matrix.run.A': 'run-a' }))).toBe(true);
+  });
+
+  it('404 — вкладки нет', async () => {
+    global.fetch = jest.fn(async () => ({ ok: false })) as unknown as typeof fetch;
+    expect(await hasJudgeArtifacts(run({ 'zala.matrix.run.A': 'run-a' }))).toBe(false);
+  });
+
+  it('нет тега прогона — запрос не нужен', async () => {
+    const spy = jest.fn();
+    global.fetch = spy as unknown as typeof fetch;
+    expect(await hasJudgeArtifacts(run({}))).toBe(false);
+    expect(spy).not.toHaveBeenCalled();
   });
 });

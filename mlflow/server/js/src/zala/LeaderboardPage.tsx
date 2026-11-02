@@ -16,6 +16,10 @@ import {
   Alert,
   Button,
   Empty,
+  Input,
+  Modal,
+  SimpleSelect,
+  SimpleSelectOption,
   Spinner,
   Table,
   TableCell,
@@ -24,7 +28,10 @@ import {
   useDesignSystemTheme,
 } from '@databricks/design-system';
 
-import { listExperiments } from './jobsApi';
+import { searchZalaRuns, type ZalaRunSummary } from './api';
+import { ZalaApiError, getApiBase, listExperiments } from './jobsApi';
+import HiddenBlock from './leaderboard/HiddenBlock';
+import MatrixTab from './leaderboard/MatrixTab';
 import RatingTable, { type RatingTableRow } from './leaderboard/RatingTable';
 import {
   buildLabel,
@@ -36,12 +43,12 @@ import {
   fetchManualOrder,
   fetchRatingRuns,
   findRatingExperimentId,
+  hasJudgeArtifacts,
   isCeilingSaturated,
   isComparable,
   orderRows,
   parseRatingRows,
   pickRatingRun,
-  unhideCandidate,
   type Candidate,
   type RatingDiagnostic,
   type RatingRun,
@@ -50,7 +57,7 @@ import {
 /** Ключ токена API в localStorage (как в JobsPage). */
 const TOKEN_STORAGE_KEY = 'zala.apiToken';
 
-type Screen = 'rating' | 'manual' | 'matrix';
+type Screen = 'rating' | 'manual' | 'matrix' | 'judges';
 
 const readToken = (): string => {
   try {
@@ -98,6 +105,16 @@ export const LeaderboardPage = (): JSX.Element => {
   const token = useMemo(readToken, []);
 
   const [screen, setScreen] = useState<Screen>('rating');
+  const [experiment, setExperiment] = useState('');
+  const [periodDays, setPeriodDays] = useState('all');
+  const [experiments, setExperiments] = useState<Array<{ name: string; experimentId: string }>>([]);
+  const [workRuns, setWorkRuns] = useState<ZalaRunSummary[]>([]);
+  const [judgesAvailable, setJudgesAvailable] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [addName, setAddName] = useState('');
+  const [addModel, setAddModel] = useState('');
+  const [addError, setAddError] = useState<string | null>(null);
+  const [addSaving, setAddSaving] = useState(false);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [hiddenCandidates, setHiddenCandidates] = useState<Candidate[]>([]);
   const [manualOrder, setManualOrder] = useState<string[]>([]);
@@ -127,10 +144,21 @@ export const LeaderboardPage = (): JSX.Element => {
       setCandidates(candidateList);
       setHiddenCandidates(hiddenList);
       setManualOrder(manual);
+      setExperiments(experiments);
+
+      // Фильтры страницы действуют на прогоны и матрицу, но не на выбор
+      // рана рейтинга (§3.5): ран рейтинга лежит в своём эксперименте.
+      // Матрица — основной контент и без валидного расчёта (§3.11), поэтому
+      // прогоны выборки грузятся до выхода по «нет рана».
+      const experimentIds = experiments.map((item) => item.experimentId);
+      const since = periodDays === 'all' ? 0 : Date.now() - Number(periodDays) * 86_400_000;
+      const filteredIds = experiment ? [experiment] : experimentIds;
+      const page = filteredIds.length > 0 ? await searchZalaRuns(filteredIds, { limit: 200 }) : { runs: [] };
+      const filteredRuns = page.runs.filter((run) => run.startTime >= since);
+      setWorkRuns(filteredRuns);
 
       const ratingExperimentId =
-        experiments.find((item) => item.name === 'zala-rating')?.experimentId ??
-        (await findRatingExperimentId());
+        experiments.find((item) => item.name === 'zala-rating')?.experimentId ?? (await findRatingExperimentId());
       if (!ratingExperimentId) {
         setRatingRun(null);
         setRows([]);
@@ -151,11 +179,12 @@ export const LeaderboardPage = (): JSX.Element => {
       setDataset(runDataset);
       setCeiling(isCeilingSaturated(picked.run.metrics, picked.run.tags));
 
-      const experimentIds = experiments.map((item) => item.experimentId);
-      const [currentStamp, absolute] = await Promise.all([
+      const [currentStamp, absolute, judgeArtifacts] = await Promise.all([
         fetchCurrentJudgeStamp(experimentIds, ratingExperimentId).catch(() => ''),
-        fetchAbsoluteMetrics(experimentIds, candidateList, runDataset).catch(() => new Map()),
+        fetchAbsoluteMetrics(experimentIds, candidateList, runDataset, filteredRuns).catch(() => new Map()),
+        hasJudgeArtifacts(picked.run).catch(() => false),
       ]);
+      setJudgesAvailable(judgeArtifacts);
       setComparable(isComparable(picked.run.tags['zala.judge.stamp'] ?? '', currentStamp));
 
       // Строки — кандидаты реестра; метрика может прийти и именем модели
@@ -164,7 +193,10 @@ export const LeaderboardPage = (): JSX.Element => {
       const byId = new Map(collapsed.map((item) => [item.candidate.id, item]));
       const byModel = new Map<string, (typeof collapsed)[number]>();
       collapsed.forEach((item) => {
-        const model = String(item.candidate.config['model'] ?? '').split('/').pop()?.toLowerCase();
+        const model = String(item.candidate.config['model'] ?? '')
+          .split('/')
+          .pop()
+          ?.toLowerCase();
         if (model && !byModel.has(model)) {
           byModel.set(model, item);
         }
@@ -209,11 +241,17 @@ export const LeaderboardPage = (): JSX.Element => {
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [experiment, periodDays, token]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (screen === 'judges' && !judgesAvailable) {
+      setScreen('rating');
+    }
+  }, [judgesAvailable, screen]);
 
   const ratedIds = useMemo(() => new Set(rows.map((row) => row.candidateId)), [rows]);
   const unevaluated = useMemo(
@@ -221,12 +259,45 @@ export const LeaderboardPage = (): JSX.Element => {
     [candidates, ratedIds],
   );
 
-  const handleUnhide = async (candidateId: string) => {
+  const submitCandidate = async () => {
+    setAddError(null);
+    if (!addName.trim() || !addModel.trim()) {
+      setAddError('Нужны имя и модель');
+      return;
+    }
+    setAddSaving(true);
     try {
-      await unhideCandidate(candidateId, token);
+      const response = await fetch(`${getApiBase()}/candidates`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'X-Zala-Token': token } : {}),
+        },
+        body: JSON.stringify({
+          display_name: addName.trim(),
+          config: { model: addModel.trim(), knobs: {}, quantization: 'none' },
+        }),
+      });
+      if (!response.ok) {
+        let detail = `HTTP ${response.status}`;
+        try {
+          const payload = await response.json();
+          if (typeof payload?.detail === 'string') {
+            detail = payload.detail;
+          }
+        } catch {
+          // тело не JSON — оставляем код
+        }
+        throw new ZalaApiError(detail, response.status);
+      }
+      setAddOpen(false);
+      setAddName('');
+      setAddModel('');
       await load();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setAddError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setAddSaving(false);
     }
   };
 
@@ -241,9 +312,9 @@ export const LeaderboardPage = (): JSX.Element => {
     >
       <Typography.Text bold>Что за число.</Typography.Text>{' '}
       <Typography.Text>
-        Сила Брэдли–Терри, 0…1, сумма по кандидатам = 1. Это доля вероятности выиграть у среднего
-        соперника, не процент побед. Пример: 0.27 против 0.20 — это ≈57% на победу в паре. В
-        колонке CI — 95% бутстрэп-интервал: чем он шире, тем меньше данных.
+        Сила Брэдли–Терри, 0…1, сумма по кандидатам = 1. Это доля вероятности выиграть у среднего соперника, не процент
+        побед. Пример: 0.27 против 0.20 — это ≈57% на победу в паре. В колонке CI — 95% бутстрэп-интервал: чем он шире,
+        тем меньше данных.
       </Typography.Text>
     </div>
   );
@@ -273,32 +344,7 @@ export const LeaderboardPage = (): JSX.Element => {
     if (!showHidden) {
       return null;
     }
-    return (
-      <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.sm }}>
-        <Typography.Title level={4} css={{ marginBottom: 0 }}>
-          {`Скрытые кандидаты (${hiddenCandidates.length})`}
-        </Typography.Title>
-        {hiddenCandidates.length === 0 ? (
-          <Typography.Text css={{ color: theme.colors.textSecondary }}>Скрытых нет.</Typography.Text>
-        ) : (
-          <Table noMinHeight>
-            {hiddenCandidates.map((candidate) => (
-              <TableRow key={candidate.id}>
-                <TableCell css={{ flex: 3 }}>{candidate.displayName || candidate.id}</TableCell>
-                <TableCell css={{ flex: 1, justifyContent: 'flex-end' }}>
-                  <Button
-                    componentId="zala.leaderboard.unhide"
-                    onClick={() => void handleUnhide(candidate.id)}
-                  >
-                    Показать снова
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
-          </Table>
-        )}
-      </div>
-    );
+    return <HiddenBlock token={token} onChanged={() => void load()} />;
   };
 
   const renderUnevaluated = (): JSX.Element | null => {
@@ -341,6 +387,19 @@ export const LeaderboardPage = (): JSX.Element => {
   const renderRating = (): JSX.Element => {
     if (loading) {
       return <Spinner />;
+    }
+    if (rows.length === 0 && candidates.length === 0 && hiddenCandidates.length > 0) {
+      // Скрыты все кандидаты — пустое состояние с выходом в блок скрытых (§3.7, E6).
+      return (
+        <CenteredEmpty
+          title="Все кандидаты скрыты"
+          description={
+            <Button componentId="zala.leaderboard.empty.show_hidden" onClick={() => setShowHidden(true)}>
+              Показать скрытых
+            </Button>
+          }
+        />
+      );
     }
     if (rows.length === 0) {
       return (
@@ -428,7 +487,15 @@ export const LeaderboardPage = (): JSX.Element => {
 
   return (
     <div css={{ padding: theme.spacing.lg, display: 'flex', flexDirection: 'column', gap: theme.spacing.md }}>
-      <div css={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: theme.spacing.md, flexWrap: 'wrap' }}>
+      <div
+        css={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          gap: theme.spacing.md,
+          flexWrap: 'wrap',
+        }}
+      >
         <div>
           <Typography.Title level={2} css={{ marginBottom: 0 }}>
             Лидерборд
@@ -439,7 +506,18 @@ export const LeaderboardPage = (): JSX.Element => {
               : 'Кого брать под задачу и насколько верить числу.'}
           </Typography.Text>
         </div>
-        <div css={{ display: 'flex', gap: theme.spacing.sm }}>
+        <div css={{ display: 'flex', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
+          <Button componentId="zala.leaderboard.add" onClick={() => setAddOpen(true)}>
+            + Добавить кандидата
+          </Button>
+          <Button
+            componentId="zala.leaderboard.export"
+            onClick={() => {
+              window.location.href = `${getApiBase()}/candidates/export.yaml`;
+            }}
+          >
+            Экспорт YAML
+          </Button>
           <Button componentId="zala.leaderboard.hidden_toggle" onClick={() => setShowHidden((value) => !value)}>
             {`Скрытые (${hiddenCandidates.length})`}
           </Button>
@@ -450,6 +528,44 @@ export const LeaderboardPage = (): JSX.Element => {
       </div>
 
       {renderRecalcPlaceholder()}
+
+      <div css={{ display: 'flex', gap: theme.spacing.sm, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <div>
+          <Typography.Text size="sm">Эксперимент</Typography.Text>
+          <SimpleSelect
+            id="zala-leaderboard-experiment"
+            componentId="zala.leaderboard.filter.experiment"
+            value={experiment}
+            onChange={({ target }) => setExperiment(target.value ?? '')}
+          >
+            <SimpleSelectOption value="">Все</SimpleSelectOption>
+            {experiments.map((item) => (
+              <SimpleSelectOption key={item.experimentId} value={item.experimentId}>
+                {item.name}
+              </SimpleSelectOption>
+            ))}
+          </SimpleSelect>
+        </div>
+        <div>
+          <Typography.Text size="sm">Период</Typography.Text>
+          <SimpleSelect
+            id="zala-leaderboard-period"
+            componentId="zala.leaderboard.filter.period"
+            value={periodDays}
+            onChange={({ target }) => setPeriodDays(target.value ?? 'all')}
+          >
+            <SimpleSelectOption value="all">Весь период</SimpleSelectOption>
+            <SimpleSelectOption value="7">7 дней</SimpleSelectOption>
+            <SimpleSelectOption value="30">30 дней</SimpleSelectOption>
+          </SimpleSelect>
+        </div>
+        <Typography.Text size="sm" css={{ color: theme.colors.textSecondary }}>
+          {`прогонов в выборке: ${workRuns.length}`}
+        </Typography.Text>
+        <Button componentId="zala.leaderboard.reload" onClick={() => void load()}>
+          Обновить
+        </Button>
+      </div>
 
       <div css={{ display: 'flex', gap: theme.spacing.xs }}>
         <Button
@@ -473,17 +589,63 @@ export const LeaderboardPage = (): JSX.Element => {
         >
           Кандидат × датасет
         </Button>
+        {judgesAvailable && (
+          <Button
+            componentId="zala.leaderboard.tab.judges"
+            type={screen === 'judges' ? 'primary' : 'tertiary'}
+            onClick={() => setScreen('judges')}
+          >
+            Матрица судей
+          </Button>
+        )}
       </div>
 
       {error && <Alert type="error" componentId="zala.leaderboard.error" message={error} />}
 
       {screen === 'rating' && renderRating()}
       {screen === 'manual' && renderPlaceholderTab('Ручной топ', 'T7')}
-      {screen === 'matrix' && renderPlaceholderTab('Кандидат × датасет', 'T8')}
+      {screen === 'matrix' && (
+        <MatrixTab
+          candidates={candidates}
+          hiddenCount={hiddenCandidates.length}
+          manualOrder={manualOrder}
+          ratingOrder={rows.map((row) => row.candidateId)}
+          runs={workRuns}
+          onShowHidden={() => setShowHidden(true)}
+        />
+      )}
+      {screen === 'judges' && judgesAvailable && renderPlaceholderTab('Матрица судей', 'T8')}
 
       {renderHidden()}
       {renderUnevaluated()}
       {renderDiagnostics()}
+
+      <Modal
+        componentId="zala.leaderboard.add.modal"
+        title="Новый кандидат"
+        visible={addOpen}
+        onCancel={() => setAddOpen(false)}
+        onOk={() => void submitCandidate()}
+        okText="Добавить"
+        okButtonProps={{ loading: addSaving }}
+        cancelText="Отмена"
+      >
+        <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.sm }}>
+          <Typography.Text>Имя кандидата</Typography.Text>
+          <Input
+            componentId="zala.leaderboard.add.name"
+            value={addName}
+            onChange={(event) => setAddName(event.target.value)}
+          />
+          <Typography.Text>Модель (алиас кластера)</Typography.Text>
+          <Input
+            componentId="zala.leaderboard.add.model"
+            value={addModel}
+            onChange={(event) => setAddModel(event.target.value)}
+          />
+          {addError && <Alert type="error" componentId="zala.leaderboard.add.error" message={addError} />}
+        </div>
+      </Modal>
     </div>
   );
 };
