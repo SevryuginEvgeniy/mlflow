@@ -12,6 +12,7 @@ import {
   buildLabel,
   collapseDuplicates,
   computeCalls,
+  fetchRatingRuns,
   formatNumber,
   hasJudgeArtifacts,
   isCeilingSaturated,
@@ -58,6 +59,7 @@ const metricsCopy = (over: Record<string, unknown> = {}): Record<string, unknown
 const RUN = (over: Record<string, unknown> = {}) => ({
   runId: 'run-1',
   startTime: 100,
+  status: 'FINISHED',
   metrics: { ...VALID_METRICS },
   tags: { ...VALID_TAGS },
   ...over,
@@ -137,6 +139,52 @@ describe('pickRatingRun: правило §3.4', () => {
     const picked = pickRatingRun([RUN({ runId: 'x', tags: {} })]);
     expect(picked.run).toBeNull();
     expect(picked.diagnostics).toHaveLength(1);
+  });
+
+  it('упавший ран с полным набором тегов не выбирается (E31)', () => {
+    const valid = RUN({ runId: 'valid', startTime: 100 });
+    const failed = RUN({ runId: 'failed', startTime: 300, status: 'FAILED' });
+    const picked = pickRatingRun([failed, valid]);
+    expect(picked.run?.runId).toBe('valid');
+    expect(picked.diagnostics.map((item) => item.runId)).toEqual(['failed']);
+    expect(picked.diagnostics[0].reason).toContain('FAILED');
+  });
+
+  it('только упавшие — null и причина в диагностике (E31)', () => {
+    const picked = pickRatingRun([RUN({ runId: 'failed', status: 'FAILED' })]);
+    expect(picked.run).toBeNull();
+    expect(picked.diagnostics.map((item) => item.runId)).toEqual(['failed']);
+    expect(picked.diagnostics[0].reason).toContain('FAILED');
+  });
+
+  it('не упавший ран не отбрасывается', () => {
+    const picked = pickRatingRun([RUN({ runId: 'done', status: 'FINISHED' })]);
+    expect(picked.run?.runId).toBe('done');
+    expect(picked.diagnostics).toEqual([]);
+  });
+});
+
+describe('fetchRatingRuns: статус рана доходит до клиента', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('переносит статус из ответа MLflow (E31)', async () => {
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        runs: [
+          {
+            info: { run_id: 'r1', status: 'FAILED', start_time: 5, experiment_id: '12' },
+            data: { metrics: [], tags: [], params: [] },
+          },
+        ],
+      }),
+    })) as unknown as typeof fetch;
+
+    const runs = await fetchRatingRuns('12');
+
+    expect(runs[0].status).toBe('FAILED');
   });
 });
 
@@ -236,14 +284,20 @@ describe('absoluteCell: §3.9', () => {
   });
 
   it('значение с n>=5 — не insufficient', () => {
-    const cell = absoluteCell(run({ 'zala.metric.exact_match': 0.62 }, { 'zala.metric.exact_match.n': '40' }), 'exact_match');
+    const cell = absoluteCell(
+      run({ 'zala.metric.exact_match': 0.62 }, { 'zala.metric.exact_match.n': '40' }),
+      'exact_match',
+    );
     expect(cell.value).toBe(0.62);
     expect(cell.n).toBe(40);
     expect(cell.insufficient).toBe(false);
   });
 
   it('n<5 — insufficient', () => {
-    const cell = absoluteCell(run({ 'zala.metric.exact_match': 0.62 }, { 'zala.metric.exact_match.n': '3' }), 'exact_match');
+    const cell = absoluteCell(
+      run({ 'zala.metric.exact_match': 0.62 }, { 'zala.metric.exact_match.n': '3' }),
+      'exact_match',
+    );
     expect(cell.insufficient).toBe(true);
   });
 
@@ -302,7 +356,7 @@ describe('parseRatingRows: строки только с конечным рей�
 });
 
 describe('hasJudgeArtifacts: вкладка судей видна только при артефактах', () => {
-  const run = (tags: Record<string, string>) => ({ runId: 'r', startTime: 1, metrics: {}, tags });
+  const run = (tags: Record<string, string>) => ({ runId: 'r', startTime: 1, status: 'FINISHED', metrics: {}, tags });
 
   afterEach(() => {
     jest.restoreAllMocks();

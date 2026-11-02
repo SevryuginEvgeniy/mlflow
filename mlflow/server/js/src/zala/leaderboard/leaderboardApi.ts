@@ -22,6 +22,8 @@ export const RATING_RUNS_LIMIT = 20;
 export const MIN_N = 5;
 /** Сколько строк получают акцент топ-5. */
 export const TOP_N = 5;
+/** Статус MLflow, при котором ран недоехал и рейтингом не считается (E31). */
+export const FAILED_STATUS = 'FAILED';
 
 /** Кандидат из `/candidates`. */
 export interface Candidate {
@@ -36,6 +38,8 @@ export interface Candidate {
 export interface RatingRun {
   runId: string;
   startTime: number;
+  /** Статус MLflow: упавший ран не выбирается рейтингом (E31). */
+  status: string;
   metrics: Record<string, unknown>;
   tags: Record<string, string>;
 }
@@ -99,8 +103,7 @@ export const formatNumber = (value: number | undefined): string => {
   return String(Number(value.toFixed(3)));
 };
 
-const tagValue = (tags: Record<string, string>, key: string): string =>
-  (tags[key] ?? '').trim();
+const tagValue = (tags: Record<string, string>, key: string): string => (tags[key] ?? '').trim();
 
 const candidatesFromTags = (tags: Record<string, string>): string[] =>
   tagValue(tags, 'zala.matrix.models')
@@ -175,18 +178,22 @@ export const isValidRatingRun = (
  * Правило §3.4: отбросить не прошедшие проверку, из оставшихся взять
  * самый свежий `startTime`; при равенстве — больший `runId` (E3).
  */
-export const pickRatingRun = (
-  runs: RatingRun[],
-): { run: RatingRun | null; diagnostics: RatingDiagnostic[] } => {
+export const pickRatingRun = (runs: RatingRun[]): { run: RatingRun | null; diagnostics: RatingDiagnostic[] } => {
   const diagnostics: RatingDiagnostic[] = [];
   const valid: RatingRun[] = [];
   runs.forEach((run) => {
     const verdict = isValidRatingRun(run.metrics, run.tags);
-    if (verdict.valid) {
-      valid.push(run);
-    } else {
+    if (!verdict.valid) {
       diagnostics.push({ runId: run.runId, reason: verdict.reason });
+      return;
     }
+    // E31: полный набор тегов у упавшего рана значит «начали и не доехали».
+    // Порядок как на сервере (§3.4 п.2-3): сначала схема, потом статус.
+    if (run.status === FAILED_STATUS) {
+      diagnostics.push({ runId: run.runId, reason: `ран в статусе ${FAILED_STATUS}` });
+      return;
+    }
+    valid.push(run);
   });
   if (valid.length === 0) {
     return { run: null, diagnostics };
@@ -204,10 +211,7 @@ export const pickRatingRun = (
 };
 
 /** Строки рейтинга: только кандидаты с конечным значением (§3.3). */
-export const parseRatingRows = (
-  metrics: Record<string, unknown>,
-  tags: Record<string, string>,
-): RatingRow[] =>
+export const parseRatingRows = (metrics: Record<string, unknown>, tags: Record<string, string>): RatingRow[] =>
   candidatesFromTags(tags).flatMap((candidateId) => {
     const value = toNumber(metrics[`zala.rating.${candidateId}`]);
     if (value === undefined) {
@@ -252,9 +256,7 @@ const configValue = (candidate: Candidate, key: string): string => {
  */
 export const buildLabel = (candidate: Candidate, all: Candidate[]): string => {
   const base = candidate.displayName || candidate.id;
-  const duplicated = all.some(
-    (other) => other.id !== candidate.id && (other.displayName || other.id) === base,
-  );
+  const duplicated = all.some((other) => other.id !== candidate.id && (other.displayName || other.id) === base);
   if (!duplicated) {
     return base;
   }
@@ -284,10 +286,7 @@ export const collapseDuplicates = (candidates: Candidate[]): CollapsedRow[] => {
 };
 
 /** Порядок строк: ручной топ первым, остальные — по убыванию рейтинга (§3.6). */
-export const orderRows = <T extends { candidateId: string; value?: number }>(
-  rows: T[],
-  manualOrder: string[],
-): T[] => {
+export const orderRows = <T extends { candidateId: string; value?: number }>(rows: T[], manualOrder: string[]): T[] => {
   const byId = new Map(rows.map((row) => [row.candidateId, row]));
   const ordered: T[] = [];
   manualOrder.forEach((id) => {
@@ -310,8 +309,7 @@ export const computeCalls = (candidates: number, judges: number, samples: number
  * Сравнимость с текущим судейством (§3.8): строковое сравнение штампов.
  * Эталона нет — плашек нет (E12).
  */
-export const isComparable = (stamp: string, currentStamp: string): boolean =>
-  !currentStamp || stamp === currentStamp;
+export const isComparable = (stamp: string, currentStamp: string): boolean => !currentStamp || stamp === currentStamp;
 
 /** Ячейка абсолютной метрики (§3.9): значение, n, недостаточность данных. */
 export const absoluteCell = (
@@ -336,10 +334,7 @@ export const absoluteCell = (
  * Судья упёрся в потолок шкалы (§3.11): медианы у всех = 10 и Δ = 0.
  * Тогда порядок держится только на попарных исходах — нужен баннер.
  */
-export const isCeilingSaturated = (
-  metrics: Record<string, unknown>,
-  tags: Record<string, string>,
-): boolean => {
+export const isCeilingSaturated = (metrics: Record<string, unknown>, tags: Record<string, string>): boolean => {
   const candidates = candidatesFromTags(tags);
   if (candidates.length === 0) {
     return false;
@@ -368,7 +363,10 @@ const runConfig = (run: ZalaRunSummary): Record<string, unknown> => {
 /** Совпадает ли прогон с кандидатом по модели, квантизации и температуре. */
 const runMatchesCandidate = (run: ZalaRunSummary, candidate: Candidate): boolean => {
   const config = runConfig(run);
-  const model = normalizeModelName(String(config['model'] ?? run.model)).split('/').pop()?.toLowerCase();
+  const model = normalizeModelName(String(config['model'] ?? run.model))
+    .split('/')
+    .pop()
+    ?.toLowerCase();
   const candidateModel = normalizeModelName(String(candidate.config['model'] ?? ''))
     .split('/')
     .pop()
@@ -416,9 +414,7 @@ export const fetchManualOrder = async (token: string): Promise<string[]> => {
       return [];
     }
     const payload = (await response.json()) as { items?: Array<{ candidate_id?: string }> };
-    return (payload.items ?? [])
-      .map((item) => String(item['candidate_id'] ?? ''))
-      .filter(Boolean);
+    return (payload.items ?? []).map((item) => String(item['candidate_id'] ?? '')).filter(Boolean);
   } catch {
     return [];
   }
@@ -436,6 +432,7 @@ export const fetchRatingRuns = async (experimentId: string): Promise<RatingRun[]
   return page.runs.map((run) => ({
     runId: run.runId,
     startTime: run.startTime,
+    status: run.status,
     metrics: run.metrics as Record<string, unknown>,
     tags: run.tags,
   }));
@@ -449,10 +446,7 @@ export const fetchRatingRuns = async (experimentId: string): Promise<RatingRun[]
  * судей и всегда оказывается свежее своих источников — без исключения
  * эталон совпадал бы сам с собой и плашка не появлялась бы никогда.
  */
-export const fetchCurrentJudgeStamp = async (
-  experimentIds: string[],
-  ratingExperimentId: string,
-): Promise<string> => {
+export const fetchCurrentJudgeStamp = async (experimentIds: string[], ratingExperimentId: string): Promise<string> => {
   const sourceIds = experimentIds.filter((id) => id !== ratingExperimentId);
   if (sourceIds.length === 0) {
     return '';
@@ -461,7 +455,7 @@ export const fetchCurrentJudgeStamp = async (
   const stamped = page.runs
     .filter((run) => readStamp(run.tags).judgeStamp)
     .sort((left, right) => right.startTime - left.startTime);
-  return stamped[0] ? readStamp(stamped[0].tags).judgeStamp ?? '' : '';
+  return stamped[0] ? (readStamp(stamped[0].tags).judgeStamp ?? '') : '';
 };
 
 /**
@@ -478,7 +472,8 @@ export const fetchAbsoluteMetrics = async (
   if (candidates.length === 0 || !dataset) {
     return result;
   }
-  const runs = knownRuns ?? (experimentIds.length > 0 ? (await searchZalaRuns(experimentIds, { limit: 200 })).runs : []);
+  const runs =
+    knownRuns ?? (experimentIds.length > 0 ? (await searchZalaRuns(experimentIds, { limit: 200 })).runs : []);
   const byCandidate = new Map<string, ZalaRunSummary>();
   runs.forEach((run) => {
     if (run.dataset !== dataset) {
@@ -514,9 +509,7 @@ export const hasJudgeArtifacts = async (run: RatingRun): Promise<boolean> => {
     return false;
   }
   try {
-    const response = await fetch(
-      `/get-artifact?run_uuid=${encodeURIComponent(runId)}&path=judge_calls.jsonl`,
-    );
+    const response = await fetch(`/get-artifact?run_uuid=${encodeURIComponent(runId)}&path=judge_calls.jsonl`);
     return response.ok;
   } catch {
     return false;
