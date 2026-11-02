@@ -342,6 +342,12 @@ export const LeaderboardPage = (): JSX.Element => {
     [candidates, ratedIds],
   );
 
+  // Форма пересчёта по умолчанию отмечает только оценённых (§3.10, B-172).
+  const evaluated = useMemo(
+    () => candidates.filter((candidate) => ratedIds.has(candidate.id)),
+    [candidates, ratedIds],
+  );
+
   const submitCandidate = async () => {
     setAddError(null);
     if (!addName.trim() || !addModel.trim()) {
@@ -474,7 +480,7 @@ export const LeaderboardPage = (): JSX.Element => {
     return (
       <RecalcForm
         token={token}
-        candidates={candidates}
+        candidates={evaluated}
         defaultDataset={dataset}
         onStarted={() => void load()}
         onClose={() => setRecalcOpen(false)}
