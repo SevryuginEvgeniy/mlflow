@@ -211,6 +211,16 @@ describe('fetchRatingRuns: статус рана доходит до клиен�
 });
 
 describe('buildLabel: §3.5', () => {
+  it('имя-разметка показывается без угловых скобок (B-158)', () => {
+    const all = [CANDIDATE({ displayName: '<img src=x onerror=alert(1)>' })];
+    expect(buildLabel(all[0], all)).toBe('img src=x onerror=alert(1)');
+  });
+
+  it('имя с текстом вокруг метки не трогается', () => {
+    const all = [CANDIDATE({ displayName: 'GLM <fast>' })];
+    expect(buildLabel(all[0], all)).toBe('GLM <fast>');
+  });
+
   it('уникальное имя — без суффикса', () => {
     const all = [CANDIDATE(), CANDIDATE({ id: 'c2', displayName: 'DS-CLUSTER' })];
     expect(buildLabel(all[0], all)).toBe('GLM-CLUSTER');
