@@ -5,10 +5,10 @@
  * прогонов целы. Блок показывает причину, автора и дату скрытия и
  * возвращает кандидата кнопкой «Показать снова» (идемпотентный `DELETE`).
  *
- * Данные берутся из `GET /candidates?hidden=true` напрямую: маппер
- * `fetchHiddenCandidates` в `leaderboardApi` отдаёт только подпись, а
- * причину/автора/дату блок обязан показать. Всё остальное — компоненты
- * DuBois, кастом только через `css` с токенами темы.
+ * Данные берутся из `fetchHiddenDetailed` (`GET /candidates?hidden=true`):
+ * блок обязан показать причину, автора и дату, поэтому маппер отдаёт их
+ * целиком. Всё остальное — компоненты DuBois, кастом только через `css`
+ * с токенами темы.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Table, TableCell, TableRow, Typography, useDesignSystemTheme } from '@databricks/design-system';

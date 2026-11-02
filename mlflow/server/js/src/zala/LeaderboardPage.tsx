@@ -482,6 +482,17 @@ export const LeaderboardPage = (): JSX.Element => {
     );
   };
 
+  const renderMatrix = (): JSX.Element => (
+    <MatrixTab
+      candidates={candidates}
+      hiddenCount={hiddenCandidates.length}
+      manualOrder={manualOrder}
+      ratingOrder={rows.map((row) => row.candidateId)}
+      runs={workRuns}
+      onShowHidden={() => setShowHidden(true)}
+    />
+  );
+
   const renderRating = (): JSX.Element => {
     if (loading) {
       return <Spinner />;
@@ -500,15 +511,19 @@ export const LeaderboardPage = (): JSX.Element => {
       );
     }
     if (rows.length === 0) {
+      // Матрица — основной контент и без расчёта, поэтому идёт ниже (§3.11, B-170).
       return (
-        <CenteredEmpty
-          title="Рейтинг не рассчитан"
-          description={
-            <Button componentId="zala.leaderboard.empty.recalc" onClick={() => setRecalcOpen(true)}>
-              Пересчитать рейтинг
-            </Button>
-          }
-        />
+        <>
+          <CenteredEmpty
+            title="Рейтинг не рассчитан"
+            description={
+              <Button componentId="zala.leaderboard.empty.recalc" onClick={() => setRecalcOpen(true)}>
+                Пересчитать рейтинг
+              </Button>
+            }
+          />
+          {renderMatrix()}
+        </>
       );
     }
     if (rows.length < 2) {
@@ -704,16 +719,7 @@ export const LeaderboardPage = (): JSX.Element => {
           onChanged={() => void load()}
         />
       )}
-      {screen === 'matrix' && (
-        <MatrixTab
-          candidates={candidates}
-          hiddenCount={hiddenCandidates.length}
-          manualOrder={manualOrder}
-          ratingOrder={rows.map((row) => row.candidateId)}
-          runs={workRuns}
-          onShowHidden={() => setShowHidden(true)}
-        />
-      )}
+      {screen === 'matrix' && renderMatrix()}
       {screen === 'judges' && judgesAvailable && ratingRun && <JudgesMatrixTab run={ratingRun} />}
 
       {renderHidden()}
