@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Table, TableCell, TableRow, Typography, useDesignSystemTheme } from '@databricks/design-system';
 
 import { getApiBase } from '../jobsApi';
+import { readableName } from './leaderboardApi';
 
 /** Скрытый кандидат с причиной и автором скрытия. */
 export interface HiddenCandidate {
@@ -122,7 +123,7 @@ export const HiddenBlock = ({ token, onChanged }: HiddenBlockProps): JSX.Element
           {items.map((candidate) => (
             <TableRow key={candidate.id}>
               <TableCell css={{ flex: 2 }} title={candidate.id}>
-                {candidate.displayName || candidate.id}
+                {readableName(candidate.displayName) || candidate.id}
               </TableCell>
               <TableCell css={{ flex: 2, color: theme.colors.textSecondary }}>{candidate.reason}</TableCell>
               <TableCell css={{ flex: 1.4, color: theme.colors.textSecondary }}>
