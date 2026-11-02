@@ -472,14 +472,15 @@ export const fetchAbsoluteMetrics = async (
   experimentIds: string[],
   candidates: Candidate[],
   dataset: string,
+  knownRuns?: ZalaRunSummary[],
 ): Promise<Map<string, Record<AbsoluteMetric, AbsoluteCell>>> => {
   const result = new Map<string, Record<AbsoluteMetric, AbsoluteCell>>();
-  if (experimentIds.length === 0 || candidates.length === 0 || !dataset) {
+  if (candidates.length === 0 || !dataset) {
     return result;
   }
-  const page = await searchZalaRuns(experimentIds, { limit: 200 });
+  const runs = knownRuns ?? (experimentIds.length > 0 ? (await searchZalaRuns(experimentIds, { limit: 200 })).runs : []);
   const byCandidate = new Map<string, ZalaRunSummary>();
-  page.runs.forEach((run) => {
+  runs.forEach((run) => {
     if (run.dataset !== dataset) {
       return;
     }
@@ -529,5 +530,24 @@ export const unhideCandidate = async (candidateId: string, token: string): Promi
   });
   if (!response.ok) {
     throw new Error(`DELETE /candidates/${candidateId}/hide: HTTP ${response.status}`);
+  }
+};
+
+/**
+ * Есть ли у рана артефакты судей (вкладка «Матрица судей» видна только
+ * тогда, когда они есть, §3.5). Проверяется первый прогон из тегов.
+ */
+export const hasJudgeArtifacts = async (run: RatingRun): Promise<boolean> => {
+  const runId = Object.entries(run.tags).find(([key]) => key.startsWith('zala.matrix.run.'))?.[1];
+  if (!runId) {
+    return false;
+  }
+  try {
+    const response = await fetch(
+      `/get-artifact?run_uuid=${encodeURIComponent(runId)}&path=judge_calls.jsonl`,
+    );
+    return response.ok;
+  } catch {
+    return false;
   }
 };
