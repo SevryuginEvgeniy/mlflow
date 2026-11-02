@@ -194,6 +194,16 @@ export const RecalcForm = ({ token, candidates, defaultDataset, onStarted, onClo
   const [estimateLoading, setEstimateLoading] = useState(false);
   const [estimateError, setEstimateError] = useState<string | null>(null);
 
+  // Кандидаты могут прийти позже открытия формы (страница ещё грузится):
+  // доотмечаем новых, ручной выбор не трогаем (B-172).
+  useEffect(() => {
+    setSelectedCandidates((current) => {
+      const known = new Set(current);
+      const added = candidates.map((candidate) => candidate.id).filter((id) => !known.has(id));
+      return added.length === 0 ? current : [...current, ...added];
+    });
+  }, [candidates]);
+
   // Справочники: датасеты реестра и текущий набор судей (`GET /models`).
   useEffect(() => {
     let cancelled = false;

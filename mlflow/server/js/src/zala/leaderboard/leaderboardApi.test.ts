@@ -120,6 +120,11 @@ describe('isValidRatingRun: схема §3.3', () => {
     const tags = { ...VALID_TAGS, 'zala.matrix.samples': '0' };
     expect(isValidRatingRun(VALID_METRICS, tags).valid).toBe(false);
   });
+
+  it('дробное число сэмплов — невалиден, как на сервере (B-176)', () => {
+    const tags = { ...VALID_TAGS, 'zala.matrix.samples': '5.5' };
+    expect(isValidRatingRun(VALID_METRICS, tags).valid).toBe(false);
+  });
 });
 
 describe('pickRatingRun: правило §3.4', () => {
