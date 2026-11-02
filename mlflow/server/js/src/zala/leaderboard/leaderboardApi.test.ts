@@ -32,7 +32,7 @@ const CANDIDATE = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const VALID_TAGS: Record<string, string> = {
+const VALID_TAGS = {
   'zala.rating': 'true',
   'zala.judge.stamp': 'stamp-1',
   'zala.rating.dataset': 'mmlu_pro',
@@ -41,16 +41,19 @@ const VALID_TAGS: Record<string, string> = {
   'zala.matrix.samples': '40',
   'zala.matrix.run.GLM-CLUSTER': 'run-a',
   'zala.matrix.run.DS-CLUSTER': 'run-b',
-};
+} satisfies Record<string, string>;
 
-const VALID_METRICS: Record<string, number> = {
+const VALID_METRICS = {
   'zala.rating.GLM-CLUSTER': 0.6,
   'zala.rating.GLM-CLUSTER.ci_low': 0.5,
   'zala.rating.GLM-CLUSTER.ci_high': 0.7,
   'zala.rating.DS-CLUSTER': 0.4,
   'zala.rating.DS-CLUSTER.ci_low': 0.3,
   'zala.rating.DS-CLUSTER.ci_high': 0.5,
-};
+} satisfies Record<string, number>;
+
+const tagsCopy = (over: Record<string, string> = {}): Record<string, string> => ({ ...VALID_TAGS, ...over });
+const metricsCopy = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ ...VALID_METRICS, ...over });
 
 const RUN = (over: Record<string, unknown> = {}) => ({
   runId: 'run-1',
@@ -66,7 +69,7 @@ describe('isValidRatingRun: схема §3.3', () => {
   });
 
   it('без тега zala.rating — невалиден с причиной', () => {
-    const tags = { ...VALID_TAGS };
+    const tags = tagsCopy();
     delete tags['zala.rating'];
     const result = isValidRatingRun(VALID_METRICS, tags);
     expect(result.valid).toBe(false);
@@ -74,36 +77,36 @@ describe('isValidRatingRun: схема §3.3', () => {
   });
 
   it('без штампа судей — невалиден', () => {
-    const tags = { ...VALID_TAGS };
+    const tags = tagsCopy();
     delete tags['zala.judge.stamp'];
     expect(isValidRatingRun(VALID_METRICS, tags).valid).toBe(false);
   });
 
   it('без датасета расчёта — невалиден', () => {
-    const tags = { ...VALID_TAGS };
+    const tags = tagsCopy();
     delete tags['zala.rating.dataset'];
     expect(isValidRatingRun(VALID_METRICS, tags).valid).toBe(false);
   });
 
   it('без состава матрицы — невалиден', () => {
-    const tags = { ...VALID_TAGS };
+    const tags = tagsCopy();
     delete tags['zala.matrix.models'];
     expect(isValidRatingRun(VALID_METRICS, tags).valid).toBe(false);
   });
 
   it('без run_id кандидата — невалиден', () => {
-    const tags = { ...VALID_TAGS };
+    const tags = tagsCopy();
     delete tags['zala.matrix.run.DS-CLUSTER'];
     expect(isValidRatingRun(VALID_METRICS, tags).valid).toBe(false);
   });
 
   it('строковый "NaN" в границе CI — невалиден (GOTCHAS п.107)', () => {
-    const metrics = { ...VALID_METRICS, 'zala.rating.DS-CLUSTER.ci_high': 'NaN' as unknown as number };
+    const metrics = metricsCopy({ 'zala.rating.DS-CLUSTER.ci_high': 'NaN' as unknown as number });
     expect(isValidRatingRun(metrics, VALID_TAGS).valid).toBe(false);
   });
 
   it('перевёрнутые границы CI — невалиден', () => {
-    const metrics = { ...VALID_METRICS, 'zala.rating.DS-CLUSTER.ci_low': 0.9 };
+    const metrics = metricsCopy({ 'zala.rating.DS-CLUSTER.ci_low': 0.9 });
     expect(isValidRatingRun(metrics, VALID_TAGS).valid).toBe(false);
   });
 
@@ -293,7 +296,7 @@ describe('parseRatingRows: строки только с конечным рей�
   });
 
   it('кандидат без конечного рейтинга в строки не попадает', () => {
-    const metrics = { ...VALID_METRICS, 'zala.rating.DS-CLUSTER': 'NaN' as unknown as number };
+    const metrics = metricsCopy({ 'zala.rating.DS-CLUSTER': 'NaN' as unknown as number });
     expect(parseRatingRows(metrics, VALID_TAGS).map((row) => row.candidateId)).toEqual(['GLM-CLUSTER']);
   });
 });

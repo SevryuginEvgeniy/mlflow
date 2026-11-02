@@ -504,35 +504,6 @@ export const fetchAbsoluteMetrics = async (
   return result;
 };
 
-/** Скрытые кандидаты (блок «скрытые», §3.7). */
-export const fetchHiddenCandidates = async (token: string): Promise<Candidate[]> => {
-  const response = await fetch(`${getApiBase()}/candidates?hidden=true`, {
-    headers: token ? { 'X-Zala-Token': token } : {},
-  });
-  if (!response.ok) {
-    throw new Error(`GET /candidates?hidden=true: HTTP ${response.status}`);
-  }
-  const payload = (await response.json()) as { candidates?: Array<Record<string, unknown>> };
-  return (payload.candidates ?? []).map((item) => ({
-    id: String(item['id'] ?? ''),
-    displayName: String(item['display_name'] ?? item['id'] ?? ''),
-    config: (item['config'] ?? {}) as Record<string, unknown>,
-    signatureHash: String(item['signature_hash'] ?? ''),
-    isService: Boolean(item['is_service']),
-  }));
-};
-
-/** Вернуть скрытого кандидата в таблицу (§3.7, E5). */
-export const unhideCandidate = async (candidateId: string, token: string): Promise<void> => {
-  const response = await fetch(`${getApiBase()}/candidates/${encodeURIComponent(candidateId)}/hide`, {
-    method: 'DELETE',
-    headers: token ? { 'X-Zala-Token': token } : {},
-  });
-  if (!response.ok) {
-    throw new Error(`DELETE /candidates/${candidateId}/hide: HTTP ${response.status}`);
-  }
-};
-
 /**
  * Есть ли у рана артефакты судей (вкладка «Матрица судей» видна только
  * тогда, когда они есть, §3.5). Проверяется первый прогон из тегов.
