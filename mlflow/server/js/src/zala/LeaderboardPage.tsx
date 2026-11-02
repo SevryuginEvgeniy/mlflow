@@ -23,15 +23,19 @@ import {
   Spinner,
   Table,
   TableCell,
+  TableHeader,
   TableRow,
   Typography,
   useDesignSystemTheme,
 } from '@databricks/design-system';
 
-import { searchZalaRuns, type ZalaRunSummary } from './api';
+import { normalizeModelName, searchZalaRuns, type ZalaRunSummary } from './api';
 import { ZalaApiError, getApiBase, listExperiments } from './jobsApi';
-import HiddenBlock from './leaderboard/HiddenBlock';
+import HiddenBlock, { fetchHiddenDetailed, type HiddenCandidate } from './leaderboard/HiddenBlock';
+import JudgesMatrixTab from './leaderboard/JudgesMatrixTab';
+import ManualRankTab from './leaderboard/ManualRankTab';
 import MatrixTab from './leaderboard/MatrixTab';
+import RecalcForm from './leaderboard/RecalcForm';
 import RatingTable, { type RatingTableRow } from './leaderboard/RatingTable';
 import {
   buildLabel,
@@ -39,16 +43,17 @@ import {
   fetchAbsoluteMetrics,
   fetchCandidates,
   fetchCurrentJudgeStamp,
-  fetchHiddenCandidates,
   fetchManualOrder,
   fetchRatingRuns,
   findRatingExperimentId,
+  formatNumber,
   hasJudgeArtifacts,
   isCeilingSaturated,
   isComparable,
   orderRows,
   parseRatingRows,
   pickRatingRun,
+  toNumber,
   type Candidate,
   type RatingDiagnostic,
   type RatingRun,
@@ -58,6 +63,113 @@ import {
 const TOKEN_STORAGE_KEY = 'zala.apiToken';
 
 type Screen = 'rating' | 'manual' | 'matrix' | 'judges';
+
+/** Матрица судей N×N: `cell[кандидат][судья]` — медиана оценок судьи. */
+interface JudgeMatrix {
+  judges: string[];
+  models: string[];
+  cell: Record<string, Record<string, number>>;
+}
+
+/**
+ * Кеш артефактов судей по `run_id` в пределах сессии.
+ *
+ * Запросов столько же, сколько кандидатов; при пустом корне артефактов это
+ * N×404 на каждое открытие вкладки. Кешируем промис, а не текст: повторное
+ * открытие не ходит в сеть, а неудача тоже запоминается.
+ */
+const judgeArtifactCache = new Map<string, Promise<string | null>>();
+
+/** Текст `judge_calls.jsonl` прогона (null — артефакта нет). */
+const fetchJudgeCalls = (runId: string): Promise<string | null> => {
+  const cached = judgeArtifactCache.get(runId);
+  if (cached) {
+    return cached;
+  }
+  const request = fetch(`/get-artifact?run_uuid=${encodeURIComponent(runId)}&path=judge_calls.jsonl`)
+    .then((response) => (response.ok ? response.text() : null))
+    .catch(() => null);
+  judgeArtifactCache.set(runId, request);
+  return request;
+};
+
+/** Медиана набора (пустой набор — `undefined`). */
+const median = (values: number[]): number | undefined => {
+  if (values.length === 0) {
+    return undefined;
+  }
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
+};
+
+/**
+ * Матрица судей из артефактов `judge_calls.jsonl` прогонов расчёта.
+ *
+ * Ячейки в метрики не публикуются — они лежат в артефакте прогона каждого
+ * кандидата (так же читала прежняя страница). `model` в вызове — это
+ * СУДЬЯ, кандидат берётся из прогона, чей артефакт читается; значение —
+ * медиана по сэмплам.
+ */
+const loadJudgeMatrix = async (run: RatingRun): Promise<JudgeMatrix> => {
+  const runByModel = new Map<string, string>();
+  Object.entries(run.tags).forEach(([key, value]) => {
+    if (key.startsWith('zala.matrix.run.')) {
+      runByModel.set(key.slice('zala.matrix.run.'.length), value);
+    }
+  });
+  const judges = (run.tags['zala.matrix.judges'] ?? '').split(',').filter(Boolean);
+  if (runByModel.size === 0 || judges.length === 0) {
+    return { judges: [], models: [], cell: {} };
+  }
+  const cell: Record<string, Record<string, number>> = {};
+  await Promise.all(
+    [...runByModel.entries()].map(async ([candidate, runId]) => {
+      // Артефакты отдаёт MLflow (тот же origin), а не zalabench-api.
+      const text = await fetchJudgeCalls(runId);
+      if (text === null) {
+        return;
+      }
+      const scores = new Map<string, number[]>();
+      text.split(String.fromCharCode(10)).forEach((line) => {
+        if (!line.trim()) {
+          return;
+        }
+        try {
+          const call = JSON.parse(line) as {
+            kind?: string;
+            model?: string;
+            verdict?: { score?: unknown };
+          };
+          if (call.kind !== 'single') {
+            return;
+          }
+          const judge = normalizeModelName(call.model);
+          const score = toNumber(call.verdict?.score);
+          if (!judge || score === undefined) {
+            return;
+          }
+          const bucket = scores.get(judge) ?? [];
+          bucket.push(score);
+          scores.set(judge, bucket);
+        } catch {
+          // битая строка аудита не ломает матрицу
+        }
+      });
+      scores.forEach((values, judge) => {
+        const value = median(values);
+        if (value !== undefined) {
+          cell[candidate] = cell[candidate] ?? {};
+          cell[candidate][judge] = value;
+        }
+      });
+    }),
+  );
+  const models = (run.tags['zala.matrix.models'] ?? '').split(',').filter(Boolean);
+  // Столбцы — только судьи, у которых есть вызовы (иначе пустые колонки).
+  const used = new Set(Object.values(cell).flatMap((row) => Object.keys(row)));
+  return { judges: judges.filter((judge) => used.has(judge)), models, cell };
+};
 
 const readToken = (): string => {
   try {
@@ -116,7 +228,7 @@ export const LeaderboardPage = (): JSX.Element => {
   const [addError, setAddError] = useState<string | null>(null);
   const [addSaving, setAddSaving] = useState(false);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [hiddenCandidates, setHiddenCandidates] = useState<Candidate[]>([]);
+  const [hiddenCandidates, setHiddenCandidates] = useState<HiddenCandidate[]>([]);
   const [manualOrder, setManualOrder] = useState<string[]>([]);
   const [ratingRun, setRatingRun] = useState<RatingRun | null>(null);
   const [rows, setRows] = useState<RatingTableRow[]>([]);
@@ -137,7 +249,7 @@ export const LeaderboardPage = (): JSX.Element => {
     try {
       const [candidateList, hiddenList, manual, experiments] = await Promise.all([
         fetchCandidates(token),
-        fetchHiddenCandidates(token).catch(() => []),
+        fetchHiddenDetailed(token).catch(() => []),
         fetchManualOrder(token),
         listExperiments().catch(() => []),
       ]);
@@ -252,6 +364,7 @@ export const LeaderboardPage = (): JSX.Element => {
       setScreen('rating');
     }
   }, [judgesAvailable, screen]);
+
 
   const ratedIds = useMemo(() => new Set(rows.map((row) => row.candidateId)), [rows]);
   const unevaluated = useMemo(
@@ -384,16 +497,17 @@ export const LeaderboardPage = (): JSX.Element => {
     );
   };
 
-  const renderRecalcPlaceholder = (): JSX.Element | null => {
+  const renderRecalc = (): JSX.Element | null => {
     if (!recalcOpen) {
       return null;
     }
     return (
-      <Alert
-        type="info"
-        componentId="zala.leaderboard.recalc.placeholder"
-        message="Пересчёт рейтинга"
-        description="Форма с выбором датасета, кандидатов, судей и оценкой вызовов подключается отдельным тикетом (T9)."
+      <RecalcForm
+        token={token}
+        candidates={candidates}
+        defaultDataset={dataset}
+        onStarted={() => void load()}
+        onClose={() => setRecalcOpen(false)}
       />
     );
   };
@@ -492,12 +606,6 @@ export const LeaderboardPage = (): JSX.Element => {
     );
   };
 
-  const renderPlaceholderTab = (title: string, ticket: string): JSX.Element => (
-    <CenteredEmpty
-      title={title}
-      description={<Typography.Text>{`Вкладка подключается тикетом ${ticket}.`}</Typography.Text>}
-    />
-  );
 
   return (
     <div css={{ padding: theme.spacing.lg, display: 'flex', flexDirection: 'column', gap: theme.spacing.md }}>
@@ -541,7 +649,7 @@ export const LeaderboardPage = (): JSX.Element => {
         </div>
       </div>
 
-      {renderRecalcPlaceholder()}
+      {renderRecalc()}
 
       <div css={{ display: 'flex', gap: theme.spacing.sm, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <div>
@@ -617,7 +725,13 @@ export const LeaderboardPage = (): JSX.Element => {
       {error && <Alert type="error" componentId="zala.leaderboard.error" message={error} />}
 
       {screen === 'rating' && renderRating()}
-      {screen === 'manual' && renderPlaceholderTab('Ручной топ', 'T7')}
+      {screen === 'manual' && (
+        <ManualRankTab
+          token={token}
+          autoRows={rows.map((row) => ({ candidateId: row.candidateId, label: row.label, rank: row.rank }))}
+          onChanged={() => void load()}
+        />
+      )}
       {screen === 'matrix' && (
         <MatrixTab
           candidates={candidates}
@@ -628,7 +742,7 @@ export const LeaderboardPage = (): JSX.Element => {
           onShowHidden={() => setShowHidden(true)}
         />
       )}
-      {screen === 'judges' && judgesAvailable && renderPlaceholderTab('Матрица судей', 'T8')}
+      {screen === 'judges' && judgesAvailable && ratingRun && <JudgesMatrixTab run={ratingRun} />}
 
       {renderHidden()}
       {renderUnevaluated()}
