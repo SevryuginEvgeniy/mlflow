@@ -14,12 +14,16 @@ import {
   computeCalls,
   fetchRatingRuns,
   formatNumber,
+  buildRatingRows,
   hasJudgeArtifacts,
+  hasSelfPreference,
   isCeilingSaturated,
+  isDatasetAvailable,
   isComparable,
   isValidRatingRun,
   orderRows,
   parseRatingRows,
+  parseSelfPreference,
   pickRatingRun,
   toNumber,
 } from './leaderboardApi';
@@ -133,6 +137,19 @@ describe('pickRatingRun: правило §3.4', () => {
     const a = RUN({ runId: 'aaa', startTime: 100 });
     const b = RUN({ runId: 'bbb', startTime: 100 });
     expect(pickRatingRun([a, b]).run?.runId).toBe('bbb');
+  });
+
+  it('статус failed в нижнем регистре тоже отбрасывается (B-163)', () => {
+    const failed = RUN({ runId: 'failed', startTime: 500, status: 'failed' });
+    const ok = RUN({ runId: 'ok', startTime: 100, status: 'FINISHED' });
+    const picked = pickRatingRun([failed, ok]);
+    expect(picked.run?.runId).toBe('ok');
+    expect(picked.diagnostics[0].reason).toContain('FAILED');
+  });
+
+  it('статус Failed в смешанном регистре отбрасывается (B-163)', () => {
+    const picked = pickRatingRun([RUN({ runId: 'x', status: 'Failed' })]);
+    expect(picked.run).toBeNull();
   });
 
   it('валидных нет — null и причины по каждому (E1)', () => {
@@ -320,6 +337,30 @@ describe('absoluteCell: §3.9', () => {
   });
 });
 
+describe('Δ самопредпочтения: §3.11 (B-164)', () => {
+  it('разбирает Δ по кандидатам и общий Δ', () => {
+    const metrics = metricsCopy({
+      'zala.rating.self_preference.GLM-CLUSTER': 0.3,
+      'zala.rating.self_preference.delta': 0.2,
+    });
+    const parsed = parseSelfPreference(metrics, VALID_TAGS);
+    expect(parsed.get('GLM-CLUSTER')).toBe(0.3);
+    expect(parsed.get('delta')).toBe(0.2);
+  });
+
+  it('колонка нужна, когда хоть у кого-то Δ не ноль', () => {
+    expect(hasSelfPreference(new Map([['A', 0.3]]))).toBe(true);
+  });
+
+  it('колонка скрыта, когда Δ ноль у всех', () => {
+    expect(hasSelfPreference(new Map([['A', 0], ['B', 0]]))).toBe(false);
+  });
+
+  it('колонка скрыта, когда Δ нет вовсе', () => {
+    expect(hasSelfPreference(new Map())).toBe(false);
+  });
+});
+
 describe('isCeilingSaturated: §3.11', () => {
   const metrics = (over: Record<string, unknown> = {}) => ({
     ...VALID_METRICS,
@@ -339,6 +380,49 @@ describe('isCeilingSaturated: §3.11', () => {
 
   it('Δ не ноль — не потолок', () => {
     expect(isCeilingSaturated(metrics({ 'zala.rating.self_preference.delta': 0.3 }), VALID_TAGS)).toBe(false);
+  });
+
+  it('Δ = 0 у всех — потолок даже без медиан 10 (B-164: условие расширено)', () => {
+    const withoutMedians = metricsCopy({
+      'zala.rating.self_preference.delta': 0,
+    });
+    expect(isCeilingSaturated(withoutMedians, VALID_TAGS)).toBe(true);
+  });
+
+  it('Δ нет вовсе — не потолок', () => {
+    expect(isCeilingSaturated(VALID_METRICS, VALID_TAGS)).toBe(false);
+  });
+});
+
+describe('buildRatingRows: кандидат вне реестра (E4, B-166)', () => {
+  const run = (tags: Record<string, string>) => ({ runId: 'r', startTime: 1, status: 'FINISHED', metrics: {}, tags });
+
+  it('кандидат из рана без записи в реестре остаётся строкой с id и пометкой', () => {
+    const parsed = [{ candidateId: 'ghost-model', value: 0.4, ciLower: 0.3, ciUpper: 0.5 }];
+    const rows = buildRatingRows(parsed, [], run({ 'zala.matrix.run.ghost-model': 'run-g' }), new Map());
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ candidateId: 'ghost-model', label: 'ghost-model', missing: true });
+  });
+
+  it('кандидат из реестра помечен как найденный', () => {
+    const parsed = [{ candidateId: 'c1', value: 0.4, ciLower: 0.3, ciUpper: 0.5 }];
+    const rows = buildRatingRows(parsed, [CANDIDATE()], run({ 'zala.matrix.run.c1': 'run-1' }), new Map());
+    expect(rows[0]).toMatchObject({ candidateId: 'c1', missing: false });
+    expect(rows[0].runs).toEqual([{ runId: 'run-1' }]);
+  });
+});
+
+describe('isDatasetAvailable: датасет расчёта удалён из реестра (E29, B-168)', () => {
+  it('датасета нет в реестре — недоступен', () => {
+    expect(isDatasetAvailable('old_ds', ['math_tooluse', 'hle'])).toBe(false);
+  });
+
+  it('датасет есть — доступен', () => {
+    expect(isDatasetAvailable('math_tooluse', ['math_tooluse'])).toBe(true);
+  });
+
+  it('пустое имя — недоступен', () => {
+    expect(isDatasetAvailable('', ['math_tooluse'])).toBe(false);
   });
 });
 

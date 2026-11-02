@@ -44,6 +44,10 @@ export interface RatingTableRow {
   config: Record<string, unknown>;
   model: string;
   dataset: string;
+  /** Кандидата из рана нет в реестре (E4). */
+  missing?: boolean;
+  /** Δ самопредпочтения кандидата (§3.11). */
+  selfPreference?: number;
 }
 
 export interface RatingTableProps {
@@ -54,6 +58,8 @@ export interface RatingTableProps {
   comparable: boolean;
   /** Дата расчёта для раскрытия (справка, §3.8). */
   calculatedAt: string;
+  /** Колонка Δ: скрыта, когда Δ ноль у всех (§3.11). */
+  showSelfPreference: boolean;
 }
 
 const COLUMNS = {
@@ -64,6 +70,7 @@ const COLUMNS = {
   exact: 1,
   cost: 1.1,
   runs: 0.7,
+  selfPreference: 1,
 } as const;
 
 /** Полоса CI: границы и точка значения (проценты, не пиксели). */
@@ -162,12 +169,19 @@ const AbsoluteCellView = ({ cell }: { cell?: AbsoluteCell }) => {
   );
 };
 
-export const RatingTable = ({ rows, expandedId, onToggle, comparable, calculatedAt }: RatingTableProps): JSX.Element => {
+export const RatingTable = ({
+  rows,
+  expandedId,
+  onToggle,
+  comparable,
+  calculatedAt,
+  showSelfPreference,
+}: RatingTableProps): JSX.Element => {
   const { theme } = useDesignSystemTheme();
   const maxRating = rows.reduce((max, row) => Math.max(max, row.rating), 0);
 
   return (
-    <Table scrollable noMinHeight>
+    <Table scrollable noMinHeight data-rating-table="1">
       <TableRow isHeader>
         <TableHeader componentId="zala.leaderboard.rank_header" css={{ flex: COLUMNS.rank }}>
           #
@@ -193,6 +207,14 @@ export const RatingTable = ({ rows, expandedId, onToggle, comparable, calculated
         >
           {ABSOLUTE_LABELS.cost_per_solved_task}
         </TableHeader>
+        {showSelfPreference && (
+          <TableHeader
+            componentId="zala.leaderboard.self_preference_header"
+            css={{ flex: COLUMNS.selfPreference, justifyContent: 'flex-end' }}
+          >
+            Δ самопредпочтения
+          </TableHeader>
+        )}
         <TableHeader componentId="zala.leaderboard.runs_header" css={{ flex: COLUMNS.runs, justifyContent: 'flex-end' }}>
           Прогонов
         </TableHeader>
@@ -204,6 +226,7 @@ export const RatingTable = ({ rows, expandedId, onToggle, comparable, calculated
         return (
           <Fragment key={row.candidateId}>
             <TableRow
+              data-rating-row="1"
               css={{
                 cursor: 'pointer',
                 ...(top ? { background: theme.colors.backgroundSecondary } : {}),
@@ -222,6 +245,11 @@ export const RatingTable = ({ rows, expandedId, onToggle, comparable, calculated
                       судья сменился
                     </Tag>
                   )}
+                  {row.missing && (
+                    <Tag componentId="zala.leaderboard.missing" color="coral">
+                      нет в реестре
+                    </Tag>
+                  )}
                 </div>
               </TableCell>
               <TableCell css={{ flex: COLUMNS.rating }}>
@@ -238,6 +266,11 @@ export const RatingTable = ({ rows, expandedId, onToggle, comparable, calculated
                   <AbsoluteCellView cell={row.absolute?.[metric]} />
                 </TableCell>
               ))}
+              {showSelfPreference && (
+                <TableCell css={{ flex: COLUMNS.selfPreference, justifyContent: 'flex-end' }}>
+                  {formatNumber(row.selfPreference)}
+                </TableCell>
+              )}
               <TableCell css={{ flex: COLUMNS.runs, justifyContent: 'flex-end' }}>{row.runs.length}</TableCell>
             </TableRow>
 

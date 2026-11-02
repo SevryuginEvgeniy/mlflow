@@ -39,7 +39,8 @@ import RecalcForm from './leaderboard/RecalcForm';
 import RatingTable, { type RatingTableRow } from './leaderboard/RatingTable';
 import {
   buildLabel,
-  collapseDuplicates,
+  buildRatingRows,
+  fetchDatasetNames,
   fetchAbsoluteMetrics,
   fetchCandidates,
   fetchCurrentJudgeStamp,
@@ -48,10 +49,13 @@ import {
   findRatingExperimentId,
   formatNumber,
   hasJudgeArtifacts,
+  hasSelfPreference,
   isCeilingSaturated,
   isComparable,
+  isDatasetAvailable,
   orderRows,
   parseRatingRows,
+  parseSelfPreference,
   pickRatingRun,
   toNumber,
   type Candidate,
@@ -236,6 +240,8 @@ export const LeaderboardPage = (): JSX.Element => {
   const [comparable, setComparable] = useState(true);
   const [ceiling, setCeiling] = useState(false);
   const [dataset, setDataset] = useState('');
+  const [datasetMissing, setDatasetMissing] = useState(false);
+  const [selfPreference, setSelfPreference] = useState<Map<string, number>>(new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -290,6 +296,10 @@ export const LeaderboardPage = (): JSX.Element => {
       const runDataset = picked.run.tags['zala.rating.dataset'] ?? '';
       setDataset(runDataset);
       setCeiling(isCeilingSaturated(picked.run.metrics, picked.run.tags));
+      const selfPreferenceMap = parseSelfPreference(picked.run.metrics, picked.run.tags);
+      setSelfPreference(selfPreferenceMap);
+      const knownDatasets = await fetchDatasetNames(token).catch(() => []);
+      setDatasetMissing(!isDatasetAvailable(runDataset, knownDatasets));
 
       const [currentStamp, absolute, judgeArtifacts] = await Promise.all([
         fetchCurrentJudgeStamp(experimentIds, ratingExperimentId).catch(() => ''),
@@ -299,54 +309,14 @@ export const LeaderboardPage = (): JSX.Element => {
       setJudgesAvailable(judgeArtifacts);
       setComparable(isComparable(picked.run.tags['zala.judge.stamp'] ?? '', currentStamp));
 
-      // Строки — кандидаты реестра; метрика может прийти и именем модели
-      // (старые раны), поэтому есть запасное сопоставление по модели.
-      const collapsed = collapseDuplicates(candidateList);
-      const byId = new Map(collapsed.map((item) => [item.candidate.id, item]));
-      const byModel = new Map<string, (typeof collapsed)[number]>();
-      collapsed.forEach((item) => {
-        const model = String(item.candidate.config['model'] ?? '')
-          .split('/')
-          .pop()
-          ?.toLowerCase();
-        if (model && !byModel.has(model)) {
-          byModel.set(model, item);
-        }
-      });
-
-      const parsed = parseRatingRows(picked.run.metrics, picked.run.tags).flatMap((rating) => {
-        const key = rating.candidateId.toLowerCase();
-        const collapsedRow = byId.get(rating.candidateId) ?? byModel.get(key);
-        if (!collapsedRow) {
-          return [];
-        }
-        const candidate = collapsedRow.candidate;
-        // Ключ тега — id кандидата; старые раны кладут туда имя модели,
-        // поэтому вторым заходом пробуем ключ метрики.
-        const runIds = [...collapsedRow.ids, rating.candidateId]
-          .map((key) => picked.run?.tags[`zala.matrix.run.${key}`])
-          .filter((value): value is string => Boolean(value));
-        const runsForCandidate = [...new Set(runIds)].map((runId) => ({ runId }));
-        return [
-          {
-            candidateId: candidate.id,
-            label: buildLabel(candidate, candidateList),
-            records: collapsedRow.records,
-            ids: collapsedRow.ids,
-            rank: 0,
-            rating: rating.value,
-            ciLower: rating.ciLower,
-            ciUpper: rating.ciUpper,
-            absolute: absolute.get(candidate.id),
-            runs: runsForCandidate,
-            config: candidate.config,
-            model: String(candidate.config['model'] ?? ''),
-            dataset: runDataset,
-          },
-        ];
-      });
-
-      const ordered = orderRows(parsed, manual).map((row, index) => ({ ...row, rank: index + 1 }));
+      const parsed = parseRatingRows(picked.run.metrics, picked.run.tags);
+      const built = buildRatingRows(parsed, candidateList, picked.run, absolute).map((row) => ({
+        ...row,
+        rank: 0,
+        dataset: runDataset,
+        selfPreference: selfPreferenceMap.get(row.candidateId),
+      }));
+      const ordered = orderRows(built, manual).map((row, index) => ({ ...row, rank: index + 1 }));
       setRows(ordered);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -556,6 +526,7 @@ export const LeaderboardPage = (): JSX.Element => {
             onToggle={(id) => setExpandedId((current) => (current === id ? null : id))}
             comparable={comparable}
             calculatedAt={formatDate(ratingRun?.startTime ?? 0)}
+            showSelfPreference={hasSelfPreference(selfPreference)}
           />
         </>
       );
@@ -590,6 +561,7 @@ export const LeaderboardPage = (): JSX.Element => {
           onToggle={(id) => setExpandedId((current) => (current === id ? null : id))}
           comparable={comparable}
           calculatedAt={formatDate(ratingRun?.startTime ?? 0)}
+          showSelfPreference={hasSelfPreference(selfPreference)}
         />
         <div css={{ display: 'flex', gap: theme.spacing.sm, alignItems: 'center' }}>
           <Button
@@ -624,7 +596,7 @@ export const LeaderboardPage = (): JSX.Element => {
           </Typography.Title>
           <Typography.Text css={{ color: theme.colors.textSecondary }}>
             {ratingRun
-              ? `Кого брать под задачу и насколько верить числу. Расчёт от ${formatDate(ratingRun.startTime)}, датасет ${dataset}, судей ${(ratingRun.tags['zala.matrix.judges'] ?? '').split(',').filter(Boolean).length}.`
+              ? `Кого брать под задачу и насколько верить числу. Расчёт от ${formatDate(ratingRun.startTime)}, датасет ${dataset}${datasetMissing ? ' (датасет недоступен)' : ''}, судей ${(ratingRun.tags['zala.matrix.judges'] ?? '').split(',').filter(Boolean).length}.`
               : 'Кого брать под задачу и насколько верить числу.'}
           </Typography.Text>
         </div>

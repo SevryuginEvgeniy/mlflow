@@ -189,7 +189,9 @@ export const pickRatingRun = (runs: RatingRun[]): { run: RatingRun | null; diagn
     }
     // E31: полный набор тегов у упавшего рана значит «начали и не доехали».
     // Порядок как на сервере (§3.4 п.2-3): сначала схема, потом статус.
-    if (run.status === FAILED_STATUS) {
+    // Сервер сравнивает статус в верхнем регистре (`_run_status`), клиент
+    // обязан так же: `failed` из API иначе проходил бы за валидный ран (B-163).
+    if (run.status.toUpperCase() === FAILED_STATUS) {
       diagnostics.push({ runId: run.runId, reason: `ран в статусе ${FAILED_STATUS}` });
       return;
     }
@@ -226,6 +228,96 @@ export const parseRatingRows = (metrics: Record<string, unknown>, tags: Record<s
       },
     ];
   });
+
+/** Строка таблицы до присвоения места: кандидат реестра или «нет в реестре». */
+export interface RatingRowData {
+  candidateId: string;
+  label: string;
+  records: number;
+  ids: string[];
+  rating: number;
+  ciLower?: number;
+  ciUpper?: number;
+  absolute?: Record<AbsoluteMetric, AbsoluteCell>;
+  runs: Array<{ runId: string }>;
+  config: Record<string, unknown>;
+  model: string;
+  /** Кандидата из рана нет в реестре (E4): строка остаётся с id. */
+  missing: boolean;
+}
+
+/**
+ * Строки таблицы из разобранных метрик (§3.5, E4).
+ *
+ * Кандидат, которого нет в реестре, не выпадает молча: строка остаётся с
+ * id и пометкой «нет в реестре» (B-166). Прогоны берутся по id кандидата,
+ * затем по ключу метрики — старые раны кладут в тег имя модели.
+ */
+export const buildRatingRows = (
+  parsed: RatingRow[],
+  candidates: Candidate[],
+  run: RatingRun,
+  absolute: Map<string, Record<AbsoluteMetric, AbsoluteCell>>,
+): RatingRowData[] => {
+  const collapsed = collapseDuplicates(candidates);
+  const byId = new Map(collapsed.map((item) => [item.candidate.id, item]));
+  const byModel = new Map<string, (typeof collapsed)[number]>();
+  collapsed.forEach((item) => {
+    const model = String(item.candidate.config['model'] ?? '').split('/').pop()?.toLowerCase();
+    if (model && !byModel.has(model)) {
+      byModel.set(model, item);
+    }
+  });
+
+  return parsed.flatMap((rating): RatingRowData[] => {
+    const key = rating.candidateId.toLowerCase();
+    const collapsedRow = byId.get(rating.candidateId) ?? byModel.get(key);
+    const runIds = [
+      ...(collapsedRow?.ids ?? [rating.candidateId]),
+      rating.candidateId,
+    ]
+      .map((tagKey) => run.tags[`zala.matrix.run.${tagKey}`])
+      .filter((value): value is string => Boolean(value));
+    const runs = [...new Set(runIds)].map((runId) => ({ runId }));
+
+    if (!collapsedRow) {
+      return [
+        {
+          candidateId: rating.candidateId,
+          label: rating.candidateId,
+          records: 1,
+          ids: [rating.candidateId],
+          rating: rating.value,
+          ciLower: rating.ciLower,
+          ciUpper: rating.ciUpper,
+          absolute: absolute.get(rating.candidateId),
+          runs,
+          config: {},
+          model: '',
+          missing: true,
+        },
+      ];
+    }
+
+    const candidate = collapsedRow.candidate;
+    return [
+      {
+        candidateId: candidate.id,
+        label: buildLabel(candidate, candidates),
+        records: collapsedRow.records,
+        ids: collapsedRow.ids,
+        rating: rating.value,
+        ciLower: rating.ciLower,
+        ciUpper: rating.ciUpper,
+        absolute: absolute.get(candidate.id),
+        runs,
+        config: candidate.config,
+        model: String(candidate.config['model'] ?? ''),
+        missing: false,
+      },
+    ];
+  });
+};
 
 /** Поля суффикса в фиксированном порядке (§3.5). */
 const SUFFIX_FIELDS: Array<[string, string]> = [
@@ -301,6 +393,33 @@ export const orderRows = <T extends { candidateId: string; value?: number }>(row
   return [...ordered, ...rest];
 };
 
+/**
+ * Δ самопредпочтения из метрик рана (§3.11): `{кандидат: Δ}` и ключ
+ * `delta` — общий Δ матрицы. Ключи-кандидаты берутся из тегов матрицы,
+ * чтобы посторонние метрики не просачивались.
+ */
+export const parseSelfPreference = (
+  metrics: Record<string, unknown>,
+  tags: Record<string, string>,
+): Map<string, number> => {
+  const result = new Map<string, number>();
+  candidatesFromTags(tags).forEach((candidate) => {
+    const value = toNumber(metrics[`zala.rating.self_preference.${candidate}`]);
+    if (value !== undefined) {
+      result.set(candidate, value);
+    }
+  });
+  const delta = toNumber(metrics['zala.rating.self_preference.delta']);
+  if (delta !== undefined) {
+    result.set('delta', delta);
+  }
+  return result;
+};
+
+/** Нужна ли колонка Δ: скрываем, когда Δ ноль у всех или его нет (§3.11). */
+export const hasSelfPreference = (values: Map<string, number>): boolean =>
+  [...values.entries()].some(([key, value]) => key !== 'delta' && value !== 0);
+
 /** Число вызовов расчёта (§3.10): судейства плюс генерации. */
 export const computeCalls = (candidates: number, judges: number, samples: number): number =>
   candidates * judges * samples + candidates * samples;
@@ -339,11 +458,15 @@ export const isCeilingSaturated = (metrics: Record<string, unknown>, tags: Recor
   if (candidates.length === 0) {
     return false;
   }
+  // Достаточно нулевого Δ у всех: судья не отличает себя от других. Медианы
+  // проверяются только как уточнение — раньше условие требовало и их, и
+  // баннер пропадал на расчётах без `median.*` (B-164).
   const delta = toNumber(metrics['zala.rating.self_preference.delta']);
   if (delta !== 0) {
     return false;
   }
-  return candidates.every((candidate) => toNumber(metrics[`zala.rating.median.${candidate}`]) === 10);
+  const medians = candidates.map((candidate) => toNumber(metrics[`zala.rating.median.${candidate}`]));
+  return medians.every((value) => value === undefined || value === 10);
 };
 
 /** Конфиг прогона из параметра `metadata` (для сопоставления с кандидатом). */
@@ -386,6 +509,10 @@ const runMatchesCandidate = (run: ZalaRunSummary, candidate: Candidate): boolean
   return runQuantization === candidateQuantization;
 };
 
+/** Есть ли датасет расчёта в реестре (E29): нет — строка помечается. */
+export const isDatasetAvailable = (dataset: string, known: string[]): boolean =>
+  Boolean(dataset) && known.includes(dataset);
+
 /** Кандидаты из `/candidates` (служебные отсекает сервер). */
 export const fetchCandidates = async (token: string): Promise<Candidate[]> => {
   const response = await fetch(`${getApiBase()}/candidates`, {
@@ -415,6 +542,22 @@ export const fetchManualOrder = async (token: string): Promise<string[]> => {
     }
     const payload = (await response.json()) as { items?: Array<{ candidate_id?: string }> };
     return (payload.items ?? []).map((item) => String(item['candidate_id'] ?? '')).filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+
+/** Имена датасетов реестра (E29): недоступность API — пустой список. */
+export const fetchDatasetNames = async (token: string): Promise<string[]> => {
+  try {
+    const response = await fetch(`${getApiBase()}/datasets`, {
+      headers: token ? { 'X-Zala-Token': token } : {},
+    });
+    if (!response.ok) {
+      return [];
+    }
+    const payload = (await response.json()) as { datasets?: Array<{ name?: string }> };
+    return (payload.datasets ?? []).map((item) => String(item['name'] ?? '')).filter(Boolean);
   } catch {
     return [];
   }
