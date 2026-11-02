@@ -503,6 +503,19 @@ export const LeaderboardPage = (): JSX.Element => {
     if (loading) {
       return <Spinner />;
     }
+    // Легенда объясняет число — она нужна и в пустом состоянии (B-174).
+    if (rows.length === 0) {
+      return (
+        <>
+          {renderLegend()}
+          {renderRatingBody()}
+        </>
+      );
+    }
+    return renderRatingBody();
+  };
+
+  const renderRatingBody = (): JSX.Element => {
     if (rows.length === 0 && candidates.length === 0 && hiddenCandidates.length > 0) {
       // Скрыты все кандидаты — пустое состояние с выходом в блок скрытых (§3.7, E6).
       return (
@@ -554,7 +567,6 @@ export const LeaderboardPage = (): JSX.Element => {
     }
     return (
       <>
-        {renderLegend()}
         {!comparable && (
           <Alert
             type="warning"
