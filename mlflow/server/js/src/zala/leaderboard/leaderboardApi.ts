@@ -344,11 +344,21 @@ const configValue = (candidate: Candidate, key: string): string => {
 };
 
 /**
+ * Имя кандидата без угловых скобок, если оно целиком является одной
+ * HTML-меткой: `<img src=x onerror=alert(1)>` читается как разметка и
+ * не помещается в колонку (B-158). Текст экранируется, HTML не исполняется.
+ */
+export const readableName = (name: string): string => {
+  const single = /^<([^<>]+)>$/.exec(name.trim());
+  return single ? single[1] : name;
+};
+
+/**
  * Подпись строки (§3.5): суффикс конфигурации — только у различающихся
  * по имени кандидатов, порядок полей фиксирован, пустые пропускаются.
  */
 export const buildLabel = (candidate: Candidate, all: Candidate[]): string => {
-  const base = candidate.displayName || candidate.id;
+  const base = readableName(candidate.displayName) || candidate.id;
   const duplicated = all.some((other) => other.id !== candidate.id && (other.displayName || other.id) === base);
   if (!duplicated) {
     return base;
