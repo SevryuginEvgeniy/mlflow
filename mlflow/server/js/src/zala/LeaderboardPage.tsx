@@ -363,6 +363,20 @@ export const LeaderboardPage = (): JSX.Element => {
           {unevaluated.map((candidate) => (
             <TableRow key={candidate.id}>
               <TableCell css={{ flex: 3 }}>{buildLabel(candidate, candidates)}</TableCell>
+              <TableCell css={{ flex: 2, color: theme.colors.textSecondary }}>
+                {dataset ? `нет прогонов на ${dataset}` : 'нет прогонов'}
+              </TableCell>
+              <TableCell css={{ flex: 1, justifyContent: 'flex-end' }}>
+                <Button
+                  componentId="zala.leaderboard.unevaluated.run"
+                  onClick={() => {
+                    const model = encodeURIComponent(String(candidate.config['model'] ?? ''));
+                    window.location.hash = `#/zala?model=${model}&dataset=${encodeURIComponent(dataset)}`;
+                  }}
+                >
+                  Поставить прогон
+                </Button>
+              </TableCell>
             </TableRow>
           ))}
         </Table>
