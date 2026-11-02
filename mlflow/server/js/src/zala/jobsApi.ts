@@ -59,6 +59,22 @@ export class ZalaApiError extends Error {
   }
 }
 
+/**
+ * Что именно оценивает судейский job — короткой меткой для очереди.
+ *
+ * Разграничение «ответ / хронология» обязательно: без него не видно,
+ * оценён ли текст ответа или ход решения агента.
+ */
+export const judgeKindsLabel = (kinds: string[]): string => {
+  if (!kinds || kinds.length === 0) return '';
+  const parts = kinds.map((kind) => {
+    if (kind === 'trajectory') return 'хронология';
+    if (kind === 'pairwise') return 'сравнение';
+    return 'ответ';
+  });
+  return `судья: ${parts.join(' + ')}`;
+};
+
 /** Job очереди (JobOut из zalabench-api). */
 export interface ZalaJob {
   jobId: string;
@@ -92,6 +108,8 @@ export interface ZalaJob {
    * оценка появится после этих задач.
    */
   queueAhead: number;
+  /** Что оценивает судейский job (`single`/`pairwise`/`trajectory`); пусто у прогонов. */
+  judgeKinds: string[];
 }
 
 /** Тело POST /jobs (JobCreate). */
@@ -133,6 +151,8 @@ export interface ZalaJudgeCreate {
   kinds: Array<'single' | 'pairwise' | 'trajectory'>;
   referenceRunId?: string;
   experiment?: string;
+  /** Сколько сэмплов судья оценивает одновременно (1..32). */
+  concurrency?: number;
   /**
    * Ф5.8d S1 (#19): разрешить судье оценивать собственный прогон.
    *
@@ -177,6 +197,7 @@ interface RawJob {
   time_limit_s?: number | null;
   model_roles?: Record<string, string>;
   queue_ahead?: number;
+  judge_kinds?: string[];
 }
 
 /** snake_case -> camelCase. */
@@ -201,6 +222,7 @@ const toZalaJob = (raw: RawJob): ZalaJob => ({
   timeLimitS: raw.time_limit_s ?? null,
   modelRoles: raw.model_roles ?? {},
   queueAhead: raw.queue_ahead ?? 0,
+  judgeKinds: raw.judge_kinds ?? [],
 });
 
 /**
@@ -493,6 +515,9 @@ export const createJudgeJob = async (
   }
   if (payload.experiment) {
     body['experiment'] = payload.experiment;
+  }
+  if (payload.concurrency) {
+    body['concurrency'] = payload.concurrency;
   }
   if (payload.allowSelfJudge) {
     body['allow_self_judge'] = true;

@@ -59,10 +59,11 @@ const TOKEN_STORAGE_KEY = 'zala.apiToken';
 
 /** Виды оценки судьи (Ф5.1). */
 const JUDGE_KIND_OPTIONS: Array<{ value: 'single' | 'pairwise' | 'trajectory'; label: string }> = [
-  { value: 'single', label: 'single — оценка ответа' },
-  { value: 'pairwise', label: 'pairwise — сравнение с эталоном' },
-  { value: 'trajectory', label: 'trajectory — хронология агента' },
+  { value: 'single', label: 'single — оценка ОТВЕТА (текст ответа)' },
+  { value: 'pairwise', label: 'pairwise — сравнение ОТВЕТОВ с эталоном' },
+  { value: 'trajectory', label: 'trajectory — оценка ХРОНОЛОГИИ (tool-calls агента)' },
 ];
+
 
 /** Токен сервиса из sessionStorage (пусто — не задан). */
 const readApiToken = (): string => {
@@ -970,6 +971,7 @@ const JudgeModal = ({
   const [judgeModel, setJudgeModel] = useState<string>('');
   const [kinds, setKinds] = useState<Array<'single' | 'pairwise' | 'trajectory'>>(['single']);
   const [referenceRunId, setReferenceRunId] = useState<string>('');
+  const [concurrency, setConcurrency] = useState<number>(4);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1000,6 +1002,7 @@ const JudgeModal = ({
       setNotice(null);
       setKinds(['single']);
       setReferenceRunId('');
+      setConcurrency(4);
     }
   }, [visible]);
 
@@ -1035,6 +1038,7 @@ const JudgeModal = ({
           judgeModel,
           kinds,
           referenceRunId: referenceRunId.trim() || undefined,
+          concurrency,
         },
         token,
       );
@@ -1096,6 +1100,22 @@ const JudgeModal = ({
               </Checkbox>
             ))}
           </div>
+        </div>
+
+        <div>
+          <Typography.Text color="secondary">Потоков одновременно</Typography.Text>
+          <Input
+            componentId="zala.judge.concurrency"
+            type="number"
+            value={String(concurrency)}
+            onChange={(e) => {
+              const parsed = Number.parseInt(e.target.value, 10);
+              setConcurrency(Number.isFinite(parsed) ? Math.min(32, Math.max(1, parsed)) : 1);
+            }}
+          />
+          <Typography.Text color="secondary" size="sm">
+            Сколько сэмплов судья оценивает параллельно (1–32).
+          </Typography.Text>
         </div>
 
         {kinds.includes('pairwise') && (
