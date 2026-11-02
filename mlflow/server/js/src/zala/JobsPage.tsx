@@ -28,6 +28,7 @@ import type { ZalaDatasetSummary } from './datasetsApi';
 import { listDatasets } from './datasetsApi';
 import { LONGCTX_DEFAULTS, buildLongctxKnobs, isLongctxSelected } from './longctxKnobs';
 import type { ZalaEstimate, ZalaJob } from './jobsApi';
+import { judgeKindsLabel } from './jobsApi';
 import {
   ZalaApiError,
   apiHealth,
@@ -1210,6 +1211,15 @@ export const JobsPage = () => {
                         <Typography.Text color="secondary" css={{ fontSize: 12 }}>
                           {datasetLabel}
                         </Typography.Text>
+                        {/* Что оценивает судья: ответ или хронология. */}
+                        {job.judgeKinds.length > 0 && (
+                          <Tag
+                            componentId="zala.jobs.judge_kinds"
+                            color={job.judgeKinds.includes('trajectory') ? 'lemon' : 'indigo'}
+                          >
+                            {judgeKindsLabel(job.judgeKinds)}
+                          </Tag>
+                        )}
                       </div>
                     </TableCell>
                     <TableCell css={{ flex: 1.5 }} title={rolesTitle}>
