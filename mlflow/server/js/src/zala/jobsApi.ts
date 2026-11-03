@@ -277,12 +277,25 @@ const request = async <T>(path: string, init?: RequestInit, token?: string): Pro
 /** Страница очереди (новые первыми). */
 export const listJobs = async (opts?: {
   status?: string;
+  /** Ф9 §6.1: подстрока по task и id. */
+  q?: string;
+  sort?: 'created_at' | 'status' | 'model';
+  order?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
 }): Promise<{ jobs: ZalaJob[]; total: number }> => {
   const params = new URLSearchParams();
   if (opts?.status) {
     params.set('status', opts.status);
+  }
+  if (opts?.q) {
+    params.set('q', opts.q);
+  }
+  if (opts?.sort) {
+    params.set('sort', opts.sort);
+  }
+  if (opts?.order) {
+    params.set('order', opts.order);
   }
   if (opts?.limit !== undefined) {
     params.set('limit', String(opts.limit));
