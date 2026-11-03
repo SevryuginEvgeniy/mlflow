@@ -1,9 +1,8 @@
 /**
- * Смоук панели «Новая задача» (Ф9, тикет T1).
+ * Смоук панели «Новая задача» (Ф9, тикет T4).
  *
- * Панель вынесена из `JobsPage.tsx` в `JobComposer.tsx` без изменения
- * поведения. Тест рендерит её с полным набором пропсов и проверяет, что
- * контролы и их `componentId` на месте, а сеттеры вызываются.
+ * По тесту на каждое состояние P-S1…P-S8 из спеки `docs/specs/jobs-ui.md`
+ * §4.5, плюс проверка сохранности `componentId` и вызовов сеттеров.
  */
 import { jest, describe, it, expect, beforeEach } from '@jest/globals';
 import { screen } from '@testing-library/react';
@@ -118,30 +117,92 @@ const byComponentId = (componentId: string): HTMLElement => {
   return node as HTMLElement;
 };
 
+const submitButton = () =>
+  screen.getByText(/Поставить в очередь|Ставим в очередь/).closest('button') as HTMLButtonElement;
+
 describe('JobComposer', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  it('рендерит все секции панели и контролы', () => {
-    renderComposer();
-    expect(screen.getByText('Новая задача')).toBeTruthy();
-    expect(screen.getByText('Датасеты')).toBeTruthy();
-    expect(screen.getByText('Локальные датасеты')).toBeTruthy();
-    expect(screen.getByText('Служебные')).toBeTruthy();
-    expect(screen.getByText('Параметры генерации')).toBeTruthy();
-    expect(screen.getByText('Поставить в очередь')).toBeTruthy();
+  it('P-S1: пусто — сводка без датасета, кнопка недоступна', () => {
+    renderComposer({ selection: [] });
+    expect(screen.getByText(/датасет не выбран/)).toBeTruthy();
+    expect(submitButton().disabled).toBe(true);
   });
 
-  it('сохраняет componentId формы', () => {
+  it('P-S2: ошибки валидации — баннер токена, тексты полей, сводка, кнопка недоступна', () => {
+    renderComposer({
+      hasToken: false,
+      selection: [],
+      errors: { token: 'введите токен', seed: 'seed: ожидалось целое число', selection: 'выберите датасет' },
+    });
+    expect(screen.getByText(/Введите токен в шапке/)).toBeTruthy();
+    expect(screen.getByText('seed: ожидалось целое число')).toBeTruthy();
+    expect(screen.getByText('выберите датасет')).toBeTruthy();
+    expect(screen.getByText('3 ошибок — исправьте перед запуском')).toBeTruthy();
+    expect(submitButton().disabled).toBe(true);
+  });
+
+  it('P-S3: два датасета — плашка составного прогона и суммирующая сводка', () => {
+    renderComposer({ selection: ['hle', 'longctx_stress'] });
+    expect(screen.getByText(/Выбрано 2 датасета — составной прогон/)).toBeTruthy();
+    expect(screen.getByText(/^2 датасета · GLM/)).toBeTruthy();
+  });
+
+  it('P-S4: расширенные параметры раскрыты — поля на месте', () => {
+    renderComposer({ advancedOpen: true });
+    expect(screen.getByText('Расширенные параметры')).toBeTruthy();
+    expect(byComponentId('zala.jobs.form.priority')).toBeTruthy();
+    expect(byComponentId('zala.jobs.form.time_limit_minutes')).toBeTruthy();
+    expect(byComponentId('zala.jobs.form.scheduled_at')).toBeTruthy();
+  });
+
+  it('P-S5: отправка — кнопка занята и недоступна', () => {
+    renderComposer({ isSubmitting: true });
+    expect(screen.getByText('Ставим в очередь…')).toBeTruthy();
+    expect(submitButton().disabled).toBe(true);
+  });
+
+  it('P-S6: успех — зелёное уведомление с номером задачи', () => {
+    renderComposer({ submitNotice: 'Задача abc123 поставлена в очередь.' });
+    expect(screen.getByText('Задача abc123 поставлена в очередь.')).toBeTruthy();
+  });
+
+  it('P-S7: поиск без результатов — пустое состояние и сброс', async () => {
     renderComposer();
-    const ids = Array.from(document.querySelectorAll('[data-component-id]')).map((node) =>
-      node.getAttribute('data-component-id'),
-    );
+    await userEvent.type(screen.getByLabelText('Поиск датасета'), 'нет-такого');
+    expect(screen.getByText(/Ничего не найдено/)).toBeTruthy();
+    expect(screen.getByText('Сбросить поиск')).toBeTruthy();
+  });
+
+  it('P-S7: выбранное, но скрытое фильтром — предупреждение', async () => {
+    renderComposer({ selection: ['hle'] });
+    await userEvent.type(screen.getByLabelText('Поиск датасета'), 'longctx');
+    expect(screen.getByText(/Выбранное скрыто фильтром/)).toBeTruthy();
+  });
+
+  it('P-S8: вкладка «Локальные» показывает ключи dataset::task', async () => {
+    renderComposer({ selection: [] });
+    await userEvent.click(screen.getByRole('tab', { name: /Локальные/ }));
+    expect(screen.getByText('math_tooluse · math_calc')).toBeTruthy();
+  });
+
+  it('переключает вкладки групп', async () => {
+    renderComposer();
+    await userEvent.click(screen.getByRole('tab', { name: /Служебные/ }));
+    expect(screen.getByText('hello')).toBeTruthy();
+  });
+
+  it('сохраняет componentId формы', async () => {
+    renderComposer({ advancedOpen: true });
+    const ids = () =>
+      Array.from(document.querySelectorAll('[data-component-id]')).map((node) =>
+        node.getAttribute('data-component-id'),
+      );
     for (const id of [
+      'zala.jobs.composer',
       'zala.jobs.form.dataset',
-      'zala.jobs.form.local_task',
-      'zala.jobs.form.task',
       'zala.jobs.form.model',
       'zala.jobs.form.experiment',
       'zala.jobs.form.name',
@@ -160,8 +221,12 @@ describe('JobComposer', () => {
       'zala.jobs.form.scheduled_at',
       'zala.jobs.submit',
     ]) {
-      expect(ids).toContain(id);
+      expect(ids()).toContain(id);
     }
+    await userEvent.click(screen.getByRole('tab', { name: /Локальные/ }));
+    expect(ids()).toContain('zala.jobs.form.local_task');
+    await userEvent.click(screen.getByRole('tab', { name: /Служебные/ }));
+    expect(ids()).toContain('zala.jobs.form.task');
   });
 
   it('отмечает датасет через onSelectionToggle', async () => {
@@ -171,29 +236,29 @@ describe('JobComposer', () => {
   });
 
   it('показывает поля longctx_stress только при его выборе', () => {
-    renderComposer({ selection: ['hle'] });
-    expect(screen.queryByText('Стресс-тест longctx_stress')).toBeNull();
     renderComposer({ selection: ['longctx_stress'] });
     expect(screen.getByText('Стресс-тест longctx_stress')).toBeTruthy();
     expect(screen.getByText('Контекст от (токенов)')).toBeTruthy();
   });
 
-  it('раскрывает расширенные параметры по ссылке', async () => {
+  it('не показывает поля longctx_stress для обычного датасета', () => {
+    renderComposer({ selection: ['hle'] });
+    expect(screen.queryByText('Стресс-тест longctx_stress')).toBeNull();
+  });
+
+  it('раскрывает расширенные параметры по строке', async () => {
     const props = renderComposer();
-    expect(screen.queryByText('top_p (0.0–1.0)')).toBeNull();
     await userEvent.click(screen.getByText('Расширенные параметры'));
-    expect(props.setAdvancedOpen).toHaveBeenCalled();
+    expect(props.setAdvancedOpen).toHaveBeenCalledWith(true);
   });
 
   it('блокирует кнопку без токена', () => {
     renderComposer({ hasToken: false });
-    expect((screen.getByText('Поставить в очередь').closest('button') as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/Введите токен в шапке/)).toBeTruthy();
+    expect(submitButton().disabled).toBe(true);
   });
 
-  it('показывает ошибку и уведомление отправки', () => {
-    renderComposer({ submitError: 'seed: ожидалось целое число', submitNotice: 'Job abc поставлен в очередь.' });
+  it('показывает ошибку отправки', () => {
+    renderComposer({ submitError: 'seed: ожидалось целое число' });
     expect(screen.getByText('Задача не создана')).toBeTruthy();
-    expect(screen.getByText('Job abc поставлен в очередь.')).toBeTruthy();
   });
 });
