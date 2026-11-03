@@ -1221,9 +1221,9 @@ export const JobsPage = () => {
         />
       )}
 
-      <div css={{ display: 'flex', gap: theme.spacing.lg, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+      <div css={{ display: 'flex', gap: theme.spacing.lg, alignItems: 'flex-start' }}>
         {/* Очередь. */}
-        <div css={{ flex: '1 1 640px', minWidth: 0 }}>
+        <div css={{ flex: '1 1 0', minWidth: 0 }}>
           <div css={{ display: 'flex', gap: theme.spacing.sm, alignItems: 'center' }}>
             <Typography.Title level={4} css={{ marginBottom: 0 }}>
               Очередь
@@ -1270,43 +1270,6 @@ export const JobsPage = () => {
             onRequestToken={() => setTokenOpen(true)}
           />
 
-          {/* Ф9 §5.5: пагинация. */}
-          <div css={{ display: 'flex', gap: theme.spacing.sm, alignItems: 'center', marginTop: theme.spacing.sm }}>
-            <Typography.Text color="secondary">
-              {total === 0 ? '0' : `${page * pageSize + 1}–${Math.min((page + 1) * pageSize, total)}`} из {total}
-            </Typography.Text>
-            <div css={{ marginLeft: 'auto', display: 'flex', gap: theme.spacing.sm, alignItems: 'center' }}>
-              <select
-                data-component-id="zala.jobs.pager.size"
-                value={pageSize}
-                onChange={(e) => {
-                  setPageSize(Number(e.target.value));
-                  setPage(0);
-                }}
-                css={{ padding: '4px 8px', borderRadius: 4 }}
-              >
-                {[25, 50, 100].map((size) => (
-                  <option key={size} value={size}>
-                    по {size}
-                  </option>
-                ))}
-              </select>
-              <Button
-                componentId="zala.jobs.pager.prev"
-                onClick={() => setPage((current) => Math.max(0, current - 1))}
-                disabled={page === 0}
-              >
-                ‹
-              </Button>
-              <Button
-                componentId="zala.jobs.pager.next"
-                onClick={() => setPage((current) => current + 1)}
-                disabled={(page + 1) * pageSize >= total}
-              >
-                ›
-              </Button>
-            </div>
-          </div>
         </div>
 
         {/* Постановка задачи. */}
