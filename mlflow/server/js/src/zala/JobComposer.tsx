@@ -1,26 +1,33 @@
 /**
- * ZALABench — панель постановки задачи (Ф9, тикет T1).
+ * ZALABench — панель постановки задачи (Ф9, тикет T4).
  *
- * Вынесена из `JobsPage.tsx` без изменения разметки, текстов и `componentId`.
- * Состояние формы остаётся на странице и приходит сюда пропсами; компонент
- * только рисует контролы и зовёт сеттеры.
+ * Раскладка по спеке `docs/specs/jobs-ui.md` §4: секции, вкладки групп,
+ * поиск датасета, липкий футер. Состояние формы остаётся на странице и
+ * приходит пропсами; компонент только рисует контролы и зовёт сеттеры.
+ *
+ * Все `componentId` из спеки §9.2 сохранены на прежних контролах.
  */
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import {
-  Alert,
-  Button,
-  Checkbox,
-  Input,
-  SimpleSelect,
-  SimpleSelectOption,
-  Typography,
-  useDesignSystemTheme,
-} from '@databricks/design-system';
+import { Alert, Button, Input, SimpleSelect, SimpleSelectOption, Typography } from '@databricks/design-system';
 
 import type { ZalaDatasetSummary } from './datasetsApi';
 import type { ZalaEstimate } from './jobsApi';
 import { isLongctxSelected } from './longctxKnobs';
+import type { ValidationErrors } from './jobComposer/validation';
+import {
+  ActionButton,
+  Banner,
+  CheckboxRow,
+  EmptyState,
+  Field,
+  GroupTabs,
+  Inline,
+  Section,
+  Stack,
+  Text,
+  useTokens,
+} from './jobComposer/ui';
 
 /** Значение селекта «создать новый эксперимент». */
 export const NEW_EXPERIMENT_VALUE = '__new__';
@@ -36,6 +43,8 @@ const REASONING_EFFORT_OPTIONS = ['auto', 'none', 'low', 'medium', 'high', 'xhig
  * подставит REQUIRED_SANDBOX по таску (W1B), иначе останется `local`.
  */
 const SANDBOX_OPTIONS = ['auto', 'local', 'docker'];
+
+type DatasetGroup = 'external' | 'local' | 'service';
 
 export interface JobComposerProps {
   selection: string[];
@@ -106,6 +115,8 @@ export interface JobComposerProps {
   localTaskDatasets: ZalaDatasetSummary[];
   serviceTasks: string[];
   localDataset: string;
+  /** Ошибки валидации по полям (P-S2). Считает страница. */
+  errors?: ValidationErrors;
 }
 
 export const JobComposer = ({
@@ -176,8 +187,13 @@ export const JobComposer = ({
   localTaskDatasets,
   serviceTasks,
   localDataset,
+  errors = {},
 }: JobComposerProps) => {
-  const { theme } = useDesignSystemTheme();
+  const t = useTokens();
+  // `ValidationErrors` — словарь, поэтому поле читается по ключу.
+  const err = (field: string): string | undefined => errors[field];
+  const [group, setGroup] = useState<DatasetGroup>('external');
+  const [query, setQuery] = useState('');
 
   const selectedExternalDatasets = useMemo(
     () => selection.filter((name) => externalDatasets.some((item) => item.name === name)),
@@ -191,553 +207,604 @@ export const JobComposer = ({
   const isGroupRun = selectedExternalDatasets.length >= 2;
   // W5C §11.2: поля стресс-теста видны только при выборе longctx_stress.
   const isLongctx = isLongctxSelected(selection);
-  // Внешний датасет: system prompt вшит в inspect_evals (Ф5.1).
-  const isExternalDataset = selectedExternalDatasets.length > 0;
 
   const estimateText = estimate
     ? `≈ ${Number(estimate.minutes.toFixed(2))} мин (${estimate.source === 'history' ? 'история' : 'оценка'})`
     : null;
 
+  const needle = query.trim().toLowerCase();
+  const matches = (value: string) => value.toLowerCase().includes(needle);
+
+  const externalRows = externalDatasets.filter((item) => matches(item.name));
+  const localRows = localTaskDatasets.flatMap((item) =>
+    item.tasks
+      .map((task) => ({ key: `${item.name}::${task}`, label: `${item.name} · ${task}`, samples: item.samples }))
+      .filter((row) => matches(row.label)),
+  );
+  const serviceRows = serviceTasks.filter(matches).map((task) => ({ key: task, label: task }));
+
+  const visibleCount =
+    group === 'external' ? externalRows.length : group === 'local' ? localRows.length : serviceRows.length;
+
+  // Выбранное, но скрытое фильтром — не теряется, о нём предупреждаем (P-S7).
+  const hiddenSelection = selection.filter((key) => {
+    if (group === 'external') return !externalRows.some((item) => item.name === key);
+    if (group === 'local') return !localRows.some((row) => row.key === key);
+    return !serviceRows.some((row) => row.key === key);
+  });
+
+  const errorCount = Object.keys(errors).length;
+  const canSubmit = hasToken && selection.length > 0 && errorCount === 0 && !isSubmitting;
+
+  const summary = [
+    selection.length === 0 ? 'датасет не выбран' : isGroupRun ? `${selection.length} датасета` : selection[0],
+    model,
+    `${epochs} эпох`,
+    estimateText ?? (estimateError ? 'оценка недоступна' : '…'),
+  ].join(' · ');
+
   return (
-    <div
+    <aside
+      id="zala-job-composer"
+      data-component-id="zala.jobs.composer"
       css={{
-        flex: '1 1 320px',
-        minWidth: 280,
+        flex: '0 0 auto',
+        width: 'clamp(360px, 40%, 743px)',
         display: 'flex',
         flexDirection: 'column',
-        gap: theme.spacing.sm,
-        padding: theme.spacing.md,
-        border: `1px solid ${theme.colors.border}`,
-        borderRadius: theme.general.borderRadiusBase,
+        alignSelf: 'flex-start',
+        position: 'sticky',
+        top: 0,
+        maxHeight: '100vh',
+        background: t.color.bg,
+        borderLeft: `1px solid ${t.color.border}`,
       }}
     >
-      <Typography.Title level={4} css={{ marginBottom: 0 }}>
-        Новая задача
-      </Typography.Title>
+      <header css={{ padding: `${t.space.md}px ${t.space.md}px ${t.space.sm}px` }}>
+        <Typography.Title level={4} css={{ margin: 0 }}>
+          Новая задача
+        </Typography.Title>
+        <Text tone="muted" size="caption">
+          Очередь прогонов · {experiment}
+        </Text>
+      </header>
 
-      <div>
-        <Typography.Text color="secondary">Датасеты</Typography.Text>
-        <Typography.Paragraph color="secondary" css={{ fontSize: 12, marginBottom: theme.spacing.xs }}>
-          Один датасет — одна задача; два и более — составной прогон с общим group_id.
-        </Typography.Paragraph>
-        <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.xs }}>
-          {externalDatasets.length === 0 ? (
-            <Typography.Text color="secondary" css={{ fontSize: 12 }}>
-              Внешних датасетов в реестре нет.
-            </Typography.Text>
-          ) : (
-            externalDatasets.map((item) => (
-              <Checkbox
-                key={item.name}
-                componentId="zala.jobs.form.dataset"
-                isChecked={selection.includes(item.name)}
-                onChange={(checked) => onSelectionToggle(item.name, checked)}
-              >
-                {item.name} · {item.samples} сэмплов
-              </Checkbox>
-            ))
-          )}
-        </div>
-      </div>
-
-      {localTaskDatasets.length > 0 && (
-        <div>
-          <Typography.Text color="secondary">Локальные датасеты</Typography.Text>
-          <Typography.Paragraph color="secondary" css={{ fontSize: 12, marginBottom: theme.spacing.xs }}>
-            Свои датасеты со своими тасками; каждый таск — отдельная задача.
-          </Typography.Paragraph>
-          <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.xs }}>
-            {localTaskDatasets.flatMap((item) =>
-              item.tasks.map((task) => {
-                const key = `${item.name}::${task}`;
-                return (
-                  <Checkbox
-                    key={key}
-                    componentId="zala.jobs.form.local_task"
-                    isChecked={selection.includes(key)}
-                    onChange={(checked) => onSelectionToggle(key, checked)}
-                  >
-                    {item.name} · {task} · {item.samples} сэмплов
-                  </Checkbox>
-                );
-              }),
-            )}
-          </div>
-        </div>
-      )}
-
-      <div>
-        <Typography.Text color="secondary">Служебные</Typography.Text>
-        <Typography.Paragraph color="secondary" css={{ fontSize: 12, marginBottom: theme.spacing.xs }}>
-          Свои таски на локальном датасете ({localDataset}); в составной прогон не входят.
-        </Typography.Paragraph>
-        <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.xs }}>
-          {serviceTasks.length === 0 ? (
-            <Typography.Text color="secondary" css={{ fontSize: 12 }}>
-              Служебных тасков нет.
-            </Typography.Text>
-          ) : (
-            serviceTasks.map((option) => (
-              <Checkbox
-                key={option}
-                componentId="zala.jobs.form.task"
-                isChecked={selection.includes(option)}
-                onChange={(checked) => onSelectionToggle(option, checked)}
-              >
-                {option}
-              </Checkbox>
-            ))
-          )}
-        </div>
-      </div>
-
-      <div>
-        <Typography.Text color="secondary">Модель</Typography.Text>
-        <SimpleSelect
-          id="zala-jobs-model"
-          componentId="zala.jobs.form.model"
-          value={model}
-          onChange={({ target }) => setModel(target.value)}
-        >
-          {modelOptions.map((option) => (
-            <SimpleSelectOption key={option} value={option}>
-              {option}
-            </SimpleSelectOption>
-          ))}
-        </SimpleSelect>
-      </div>
-
-      <div>
-        <Typography.Text color="secondary">Оценка длительности</Typography.Text>
-        <div>
-          {estimateError ? (
-            <Typography.Text color="error">оценка недоступна</Typography.Text>
-          ) : estimateText ? (
-            <Typography.Text>{estimateText}</Typography.Text>
-          ) : (
-            <Typography.Text color="secondary">…</Typography.Text>
-          )}
-        </div>
-      </div>
-
-      <div>
-        <Typography.Text color="secondary">Эксперимент</Typography.Text>
-        <SimpleSelect
-          id="zala-jobs-experiment"
-          componentId="zala.jobs.form.experiment"
-          value={experiment}
-          onChange={({ target }) => setExperiment(target.value)}
-        >
-          {experimentOptions.map((option) => (
-            <SimpleSelectOption key={option} value={option}>
-              {option}
-            </SimpleSelectOption>
-          ))}
-          <SimpleSelectOption value={NEW_EXPERIMENT_VALUE}>Создать новый…</SimpleSelectOption>
-        </SimpleSelect>
-        {experiment === NEW_EXPERIMENT_VALUE && (
-          <Input
-            componentId="zala.jobs.form.experiment_new"
-            value={newExperiment}
-            onChange={(e) => setNewExperiment(e.target.value)}
-            placeholder="имя нового эксперимента"
-            validationState={newExperiment.includes('/') ? 'error' : undefined}
-          />
-        )}
-      </div>
-
-      <div>
-        <Typography.Text color="secondary">Название</Typography.Text>
-        <Input
-          componentId="zala.jobs.form.name"
-          value={runName}
-          onChange={(e) => setRunName(e.target.value)}
-          placeholder="необязательно, напр. ночной-hle"
-          maxLength={64}
-        />
-      </div>
-
-      {selection.length > 0 && (
-        <Typography.Text color="secondary" css={{ fontSize: 12 }}>
-          {[
-            isGroupRun
-              ? `Составной прогон: ${selectedExternalDatasets.length} задач с общим group_id (${selectedExternalDatasets.join(', ')}).`
-              : selectedExternalDatasets.length === 1
-                ? `Датасет: ${selectedExternalDatasets[0]}.`
-                : null,
-            selectedServiceTasks.length > 0
-              ? `Служебные: ${selectedServiceTasks.length} отдельных задач (${selectedServiceTasks.join(', ')}).`
-              : null,
-          ]
-            .filter(Boolean)
-            .join(' ')}
-        </Typography.Text>
-      )}
-
-      <div css={{ display: 'flex', gap: theme.spacing.sm }}>
-        <div css={{ flex: 1 }}>
-          <Typography.Text color="secondary">Seed</Typography.Text>
-          <Input
-            componentId="zala.jobs.form.seed"
-            type="number"
-            value={seed}
-            onChange={(e) => setSeed(e.target.value)}
-          />
-        </div>
-        <div css={{ flex: 1 }}>
-          <Typography.Text color="secondary">Эпохи</Typography.Text>
-          <Input
-            componentId="zala.jobs.form.epochs"
-            type="number"
-            min={1}
-            value={epochs}
-            onChange={(e) => setEpochs(e.target.value)}
-          />
-        </div>
-        <div css={{ flex: 1 }}>
-          <Typography.Text color="secondary">Параллельные запросы</Typography.Text>
-          <Input
-            componentId="zala.jobs.form.max_samples"
-            type="number"
-            min={1}
-            max={256}
-            value={maxSamples}
-            placeholder="1"
-            onChange={(e) => setMaxSamples(e.target.value)}
-          />
-        </div>
-      </div>
-
-      {/* W5C §11.2: ручки стресс-теста longctx_stress — видны только для
-          его датасета/таска. Пустое = не передаём (канон limit). */}
-      {isLongctx && (
-        <div
-          css={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: theme.spacing.sm,
-            padding: theme.spacing.md,
-            border: `1px solid ${theme.colors.border}`,
-            borderRadius: theme.general.borderRadiusBase,
-          }}
-        >
-          <Typography.Title level={5} css={{ margin: 0 }}>
-            Стресс-тест longctx_stress
-          </Typography.Title>
-          <div css={{ display: 'flex', gap: theme.spacing.sm }}>
-            <div css={{ flex: 1 }}>
-              <Typography.Text color="secondary">Контекст от (токенов)</Typography.Text>
-              <Input
-                componentId="zala.jobs.form.ctx_min"
-                type="number"
-                min={0}
-                value={ctxMin}
-                placeholder="по умолчанию"
-                onChange={(e) => setCtxMin(e.target.value)}
-              />
-            </div>
-            <div css={{ flex: 1 }}>
-              <Typography.Text color="secondary">Контекст до (токенов)</Typography.Text>
-              <Input
-                componentId="zala.jobs.form.ctx_max"
-                type="number"
-                min={0}
-                value={ctxMax}
-                placeholder="по умолчанию"
-                onChange={(e) => setCtxMax(e.target.value)}
-              />
-            </div>
-          </div>
-          <div css={{ display: 'flex', gap: theme.spacing.sm }}>
-            <div css={{ flex: 1 }}>
-              <Typography.Text color="secondary">Прирост хода от</Typography.Text>
-              <Input
-                componentId="zala.jobs.form.turn_min"
-                type="number"
-                min={0}
-                value={turnMin}
-                placeholder="по умолчанию"
-                onChange={(e) => setTurnMin(e.target.value)}
-              />
-            </div>
-            <div css={{ flex: 1 }}>
-              <Typography.Text color="secondary">Прирост хода до</Typography.Text>
-              <Input
-                componentId="zala.jobs.form.turn_max"
-                type="number"
-                min={0}
-                value={turnMax}
-                placeholder="по умолчанию"
-                onChange={(e) => setTurnMax(e.target.value)}
-              />
-            </div>
-            <div css={{ flex: 1 }}>
-              <Typography.Text color="secondary">Длительность (мин)</Typography.Text>
-              <Input
-                componentId="zala.jobs.form.duration_min"
-                type="number"
-                min={1}
-                value={durationMin}
-                placeholder="по умолчанию"
-                onChange={(e) => setDurationMin(e.target.value)}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Ф5.1: параметры генерации — основные ручки. */}
       <div
         css={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
           display: 'flex',
           flexDirection: 'column',
-          gap: theme.spacing.sm,
-          padding: theme.spacing.md,
-          border: `1px solid ${theme.colors.border}`,
-          borderRadius: theme.general.borderRadiusBase,
+          gap: t.space.sm,
+          padding: `0 ${t.space.md}px ${t.space.md}px`,
         }}
       >
-        <Typography.Title level={5} css={{ margin: 0 }}>
-          Параметры генерации
-        </Typography.Title>
-        <div css={{ display: 'flex', gap: theme.spacing.sm }}>
-          <div css={{ flex: 1 }}>
-            <Typography.Text color="secondary">Temperature (0.0–2.0)</Typography.Text>
-            <Input
-              componentId="zala.jobs.form.temperature"
-              type="number"
-              min={0}
-              max={2}
-              step={0.1}
-              value={temperature}
-              onChange={(e) => setTemperature(e.target.value)}
-            />
-          </div>
-          <div css={{ flex: 1 }}>
-            <Typography.Text color="secondary">Max tokens (пусто — без лимита)</Typography.Text>
-            <Input
-              componentId="zala.jobs.form.max_tokens"
-              type="number"
-              min={1}
-              value={maxTokens}
-              placeholder="без лимита"
-              onChange={(e) => setMaxTokens(e.target.value)}
-            />
-          </div>
-          <div css={{ flex: 1 }}>
-            <Typography.Text color="secondary">Лимит сэмплов (пусто — весь датасет)</Typography.Text>
-            <Input
-              componentId="zala.jobs.form.limit"
-              type="number"
-              min={1}
-              value={sampleLimit}
-              placeholder="весь датасет"
-              onChange={(e) => setSampleLimit(e.target.value)}
-            />
-            <Typography.Text color="secondary" css={{ fontSize: 12 }}>
-              Пусто — весь датасет. Задайте N для smoke-прогона
-            </Typography.Text>
-          </div>
-        </div>
-        <div>
-          <Typography.Text color="secondary">Уровень reasoning (thinking)</Typography.Text>
-          <SimpleSelect
-            id="zala-jobs-reasoning-effort"
-            componentId="zala.jobs.form.reasoning_effort"
-            value={reasoningEffort}
-            onChange={({ target }) => setReasoningEffort(target.value)}
-          >
-            {REASONING_EFFORT_OPTIONS.map((option) => (
-              <SimpleSelectOption key={option} value={option}>
-                {option}
-              </SimpleSelectOption>
-            ))}
-          </SimpleSelect>
-          {model === 'DS-CLUSTER' && (
-            <Typography.Text color="secondary" css={{ fontSize: 12 }}>
-              Уровень слабо влияет на DS-CLUSTER: модель почти не меняет глубину рассуждений между none и max.
-            </Typography.Text>
-          )}
-        </div>
-        <div>
-          <Typography.Text color="secondary">Песочница (агентские таски)</Typography.Text>
-          <SimpleSelect
-            id="zala-jobs-sandbox"
-            componentId="zala.jobs.form.sandbox"
-            value={sandbox}
-            onChange={({ target }) => setSandbox(target.value)}
-          >
-            {SANDBOX_OPTIONS.map((option) => (
-              <SimpleSelectOption key={option} value={option}>
-                {option}
-              </SimpleSelectOption>
-            ))}
-          </SimpleSelect>
-          <Typography.Text color="secondary" css={{ fontSize: 12 }}>
-            auto — песочницу выберет сервис по таску (math_python → docker). Явный local для math_python даёт 422.
-          </Typography.Text>
-        </div>
-        <div>
-          <Typography.Text color="secondary">System prompt (только для своих тасков)</Typography.Text>
-          <Input.TextArea
-            componentId="zala.jobs.form.system_prompt"
-            value={systemPrompt}
-            placeholder="Пусто — системный промпт таска по умолчанию"
-            rows={3}
-            onChange={(e) => setSystemPrompt(e.target.value)}
-          />
-          {isExternalDataset && (
-            <Typography.Text color="secondary" css={{ fontSize: 12 }}>
-              Для внешнего датасета system prompt вшит в inspect_evals — поле будет отклонено сервисом (422).
-            </Typography.Text>
-          )}
-        </div>
+        {!hasToken && (
+          <Banner variant="danger" componentId="zala.jobs.form.token_banner">
+            Введите токен в шапке — без него постановка задач недоступна
+          </Banner>
+        )}
 
-        {/* Расширенные ручки — свёрнуты, чтобы не перегружать форму. */}
-        <div>
-          <Typography.Link
-            componentId="zala.jobs.form.advanced_toggle"
-            onClick={() => setAdvancedOpen((prev) => !prev)}
+        {submitNotice && (
+          <Alert
+            componentId="zala.jobs.submit_notice"
+            type="success"
+            message={submitNotice}
+            closable
+            onClose={() => setSubmitNotice(null)}
+          />
+        )}
+
+        <Section
+          componentId="zala.jobs.form.dataset_section"
+          title="Датасет"
+          error={Boolean(err('selection'))}
+          hint="Один датасет — одна задача; два и более — составной прогон с общим group_id."
+        >
+          <GroupTabs
+            componentId="zala.jobs.form.dataset_groups"
+            active={group}
+            onChange={(id) => setGroup(id as DatasetGroup)}
+            tabs={[
+              { id: 'external', label: 'Внешние', count: externalDatasets.length },
+              { id: 'local', label: 'Локальные', count: localTaskDatasets.length },
+              { id: 'service', label: 'Служебные', count: serviceTasks.length },
+            ]}
+          />
+
+          <Input
+            componentId="zala.jobs.form.dataset_search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Найти датасет"
+            aria-label="Поиск датасета"
+          />
+
+          {hiddenSelection.length > 0 && (
+            <Text tone="muted" size="caption">
+              Выбранное скрыто фильтром, но останется в задаче: {hiddenSelection.join(', ')}
+            </Text>
+          )}
+
+          {visibleCount === 0 ? (
+            <EmptyState
+              componentId="zala.jobs.form.dataset_empty"
+              description={
+                query ? 'Ничего не найдено. Попробуйте другой запрос или сбросьте фильтр.' : 'В этой группе пусто.'
+              }
+              action={
+                query ? (
+                  <ActionButton
+                    componentId="zala.jobs.form.dataset_search_reset"
+                    type="link"
+                    onClick={() => setQuery('')}
+                  >
+                    Сбросить поиск
+                  </ActionButton>
+                ) : undefined
+              }
+            />
+          ) : (
+            <Stack gap="xs">
+              {group === 'external' &&
+                externalRows.map((item) => (
+                  <CheckboxRow
+                    key={item.name}
+                    componentId="zala.jobs.form.dataset"
+                    checked={selection.includes(item.name)}
+                    onChange={(checked) => onSelectionToggle(item.name, checked)}
+                    label={item.name}
+                    count={`${item.samples} сэмплов`}
+                    ariaLabel={`Датасет ${item.name}`}
+                  />
+                ))}
+              {group === 'local' &&
+                localRows.map((row) => (
+                  <CheckboxRow
+                    key={row.key}
+                    componentId="zala.jobs.form.local_task"
+                    checked={selection.includes(row.key)}
+                    onChange={(checked) => onSelectionToggle(row.key, checked)}
+                    label={row.label}
+                    count={`${row.samples} сэмплов`}
+                    ariaLabel={`Таск ${row.label}`}
+                  />
+                ))}
+              {group === 'service' &&
+                serviceRows.map((row) => (
+                  <CheckboxRow
+                    key={row.key}
+                    componentId="zala.jobs.form.task"
+                    checked={selection.includes(row.key)}
+                    onChange={(checked) => onSelectionToggle(row.key, checked)}
+                    label={row.label}
+                    ariaLabel={`Служебный таск ${row.label}`}
+                  />
+                ))}
+            </Stack>
+          )}
+
+          {err('selection') && (
+            <Text tone="danger" size="caption">
+              {err('selection')}
+            </Text>
+          )}
+
+          {isGroupRun && (
+            <Banner variant="warn" componentId="zala.jobs.form.group_banner">
+              Выбрано {selectedExternalDatasets.length} датасета — составной прогон. Задачи встанут отдельно на
+              каждый датасет, оценка времени суммируется.
+            </Banner>
+          )}
+        </Section>
+
+        <Section componentId="zala.jobs.form.model_section" title="Модель и запуск">
+          <Inline gap="sm">
+            <Field label="Модель" htmlFor="zala-jobs-model">
+              <SimpleSelect
+                id="zala-jobs-model"
+                componentId="zala.jobs.form.model"
+                value={model}
+                onChange={({ target }) => setModel(target.value)}
+              >
+                {modelOptions.map((option) => (
+                  <SimpleSelectOption key={option} value={option}>
+                    {option}
+                  </SimpleSelectOption>
+                ))}
+              </SimpleSelect>
+            </Field>
+            <Field label="Эксперимент" htmlFor="zala-jobs-experiment">
+              <SimpleSelect
+                id="zala-jobs-experiment"
+                componentId="zala.jobs.form.experiment"
+                value={experiment}
+                onChange={({ target }) => setExperiment(target.value)}
+              >
+                {experimentOptions.map((option) => (
+                  <SimpleSelectOption key={option} value={option}>
+                    {option}
+                  </SimpleSelectOption>
+                ))}
+                <SimpleSelectOption value={NEW_EXPERIMENT_VALUE}>Создать новый…</SimpleSelectOption>
+              </SimpleSelect>
+            </Field>
+          </Inline>
+
+          {experiment === NEW_EXPERIMENT_VALUE && (
+            <Input
+              componentId="zala.jobs.form.experiment_new"
+              value={newExperiment}
+              onChange={(e) => setNewExperiment(e.target.value)}
+              placeholder="имя нового эксперимента"
+              validationState={newExperiment.includes('/') ? 'error' : undefined}
+            />
+          )}
+
+          <Field label="Название" htmlFor="zala-jobs-name">
+            <Input
+              id="zala-jobs-name"
+              componentId="zala.jobs.form.name"
+              value={runName}
+              onChange={(e) => setRunName(e.target.value)}
+              placeholder="необязательно, напр. ночной-hle"
+              maxLength={64}
+            />
+          </Field>
+
+          <Inline gap="sm">
+            <Field label="Seed" error={err('seed')} htmlFor="zala-jobs-seed">
+              <Input
+                id="zala-jobs-seed"
+                componentId="zala.jobs.form.seed"
+                type="number"
+                value={seed}
+                onChange={(e) => setSeed(e.target.value)}
+                validationState={err('seed') ? 'error' : undefined}
+              />
+            </Field>
+            <Field label="Эпохи" error={err('epochs')} htmlFor="zala-jobs-epochs">
+              <Input
+                id="zala-jobs-epochs"
+                componentId="zala.jobs.form.epochs"
+                type="number"
+                min={1}
+                value={epochs}
+                onChange={(e) => setEpochs(e.target.value)}
+                validationState={err('epochs') ? 'error' : undefined}
+              />
+            </Field>
+            <Field label="Параллельные запросы" htmlFor="zala-jobs-max-samples">
+              <Input
+                id="zala-jobs-max-samples"
+                componentId="zala.jobs.form.max_samples"
+                type="number"
+                min={1}
+                max={256}
+                value={maxSamples}
+                placeholder="1"
+                onChange={(e) => setMaxSamples(e.target.value)}
+              />
+            </Field>
+          </Inline>
+        </Section>
+
+        <Section componentId="zala.jobs.form.generation_section" title="Параметры генерации">
+          <Inline gap="sm">
+            <Field label="Temperature (0.0–2.0)" error={err('temperature')} htmlFor="zala-jobs-temperature">
+              <Input
+                id="zala-jobs-temperature"
+                componentId="zala.jobs.form.temperature"
+                type="number"
+                min={0}
+                max={2}
+                step={0.1}
+                value={temperature}
+                onChange={(e) => setTemperature(e.target.value)}
+                validationState={err('temperature') ? 'error' : undefined}
+              />
+            </Field>
+            <Field label="Max tokens (пусто — без лимита)" error={err('maxTokens')} htmlFor="zala-jobs-max-tokens">
+              <Input
+                id="zala-jobs-max-tokens"
+                componentId="zala.jobs.form.max_tokens"
+                type="number"
+                min={1}
+                value={maxTokens}
+                placeholder="без лимита"
+                onChange={(e) => setMaxTokens(e.target.value)}
+                validationState={err('maxTokens') ? 'error' : undefined}
+              />
+            </Field>
+            <Field label="Лимит сэмплов (пусто — весь датасет)" error={err('sampleLimit')} htmlFor="zala-jobs-limit">
+              <Input
+                id="zala-jobs-limit"
+                componentId="zala.jobs.form.limit"
+                type="number"
+                min={1}
+                value={sampleLimit}
+                placeholder="весь датасет"
+                onChange={(e) => setSampleLimit(e.target.value)}
+                validationState={err('sampleLimit') ? 'error' : undefined}
+              />
+            </Field>
+          </Inline>
+
+          <Inline gap="sm">
+            <Field label="Уровень reasoning (thinking)" htmlFor="zala-jobs-reasoning">
+              <SimpleSelect
+                id="zala-jobs-reasoning"
+                componentId="zala.jobs.form.reasoning_effort"
+                value={reasoningEffort}
+                onChange={({ target }) => setReasoningEffort(target.value)}
+              >
+                {REASONING_EFFORT_OPTIONS.map((option) => (
+                  <SimpleSelectOption key={option} value={option}>
+                    {option}
+                  </SimpleSelectOption>
+                ))}
+              </SimpleSelect>
+            </Field>
+            <Field label="Песочница (агентские таски)" htmlFor="zala-jobs-sandbox">
+              <SimpleSelect
+                id="zala-jobs-sandbox"
+                componentId="zala.jobs.form.sandbox"
+                value={sandbox}
+                onChange={({ target }) => setSandbox(target.value)}
+              >
+                {SANDBOX_OPTIONS.map((option) => (
+                  <SimpleSelectOption key={option} value={option}>
+                    {option}
+                  </SimpleSelectOption>
+                ))}
+              </SimpleSelect>
+            </Field>
+          </Inline>
+
+          <Field
+            label="System prompt (только для своих тасков)"
+            hint="Для внешнего датасета system prompt вшит в inspect_evals — поле не используется."
+            htmlFor="zala-jobs-system-prompt"
           >
-            {advancedOpen ? 'Скрыть расширенные' : 'Расширенные параметры'}
-          </Typography.Link>
-          {advancedOpen && (
-            <div css={{ display: 'flex', gap: theme.spacing.sm, marginTop: theme.spacing.sm }}>
-              <div css={{ flex: 1 }}>
-                <Typography.Text color="secondary">top_p (0.0–1.0)</Typography.Text>
+            <Input
+              id="zala-jobs-system-prompt"
+              componentId="zala.jobs.form.system_prompt"
+              value={systemPrompt}
+              onChange={(e) => setSystemPrompt(e.target.value)}
+              placeholder="Пусто — системный промпт таска по умолчанию"
+            />
+          </Field>
+
+          {/* W5C §11.2: ручки стресс-теста longctx_stress — видны только для
+              его датасета/таска. Пустое = не передаём (канон limit). */}
+          {isLongctx && (
+            <Stack gap="sm">
+              <Text bold size="caption">
+                Стресс-тест longctx_stress
+              </Text>
+              <Inline gap="sm">
+                <Field label="Контекст от (токенов)" htmlFor="zala-jobs-ctx-min">
+                  <Input
+                    id="zala-jobs-ctx-min"
+                    componentId="zala.jobs.form.ctx_min"
+                    type="number"
+                    min={0}
+                    value={ctxMin}
+                    placeholder="по умолчанию"
+                    onChange={(e) => setCtxMin(e.target.value)}
+                  />
+                </Field>
+                <Field label="Контекст до (токенов)" htmlFor="zala-jobs-ctx-max">
+                  <Input
+                    id="zala-jobs-ctx-max"
+                    componentId="zala.jobs.form.ctx_max"
+                    type="number"
+                    min={0}
+                    value={ctxMax}
+                    placeholder="по умолчанию"
+                    onChange={(e) => setCtxMax(e.target.value)}
+                  />
+                </Field>
+              </Inline>
+              <Inline gap="sm">
+                <Field label="Прирост хода от" htmlFor="zala-jobs-turn-min">
+                  <Input
+                    id="zala-jobs-turn-min"
+                    componentId="zala.jobs.form.turn_min"
+                    type="number"
+                    min={0}
+                    value={turnMin}
+                    placeholder="по умолчанию"
+                    onChange={(e) => setTurnMin(e.target.value)}
+                  />
+                </Field>
+                <Field label="Прирост хода до" htmlFor="zala-jobs-turn-max">
+                  <Input
+                    id="zala-jobs-turn-max"
+                    componentId="zala.jobs.form.turn_max"
+                    type="number"
+                    min={0}
+                    value={turnMax}
+                    placeholder="по умолчанию"
+                    onChange={(e) => setTurnMax(e.target.value)}
+                  />
+                </Field>
+                <Field label="Длительность (мин)" htmlFor="zala-jobs-duration">
+                  <Input
+                    id="zala-jobs-duration"
+                    componentId="zala.jobs.form.duration_min"
+                    type="number"
+                    min={1}
+                    value={durationMin}
+                    placeholder="по умолчанию"
+                    onChange={(e) => setDurationMin(e.target.value)}
+                  />
+                </Field>
+              </Inline>
+            </Stack>
+          )}
+        </Section>
+
+        {advancedOpen ? (
+          <Section componentId="zala.jobs.form.advanced_section" title="Расширенные параметры" hint="необязательно">
+            <Inline gap="sm">
+              <ActionButton componentId="zala.jobs.form.advanced_toggle" type="link" onClick={() => setAdvancedOpen(false)}>
+                Свернуть
+              </ActionButton>
+            </Inline>
+
+            <Inline gap="sm">
+              <Field
+                label="Приоритет (0–10)"
+                hint="Больше — раньше в очереди."
+                error={err('priority')}
+                htmlFor="zala-jobs-priority"
+              >
                 <Input
-                  componentId="zala.jobs.form.top_p"
+                  id="zala-jobs-priority"
+                  componentId="zala.jobs.form.priority"
                   type="number"
                   min={0}
-                  max={1}
-                  step={0.05}
-                  value={topP}
-                  placeholder="по умолчанию"
-                  onChange={(e) => setTopP(e.target.value)}
+                  max={10}
+                  value={priority}
+                  onChange={(e) => setPriority(e.target.value)}
+                  validationState={err('priority') ? 'error' : undefined}
                 />
-              </div>
-              <div css={{ flex: 1 }}>
-                <Typography.Text color="secondary">top_k (≥ 0)</Typography.Text>
+              </Field>
+              <Field
+                label="Лимит времени, мин (пусто — без лимита)"
+                hint="По истечении задача прерывается."
+                error={err('timeLimitMinutes')}
+                htmlFor="zala-jobs-time-limit"
+              >
                 <Input
-                  componentId="zala.jobs.form.top_k"
+                  id="zala-jobs-time-limit"
+                  componentId="zala.jobs.form.time_limit_minutes"
                   type="number"
-                  min={0}
-                  value={topK}
-                  placeholder="по умолчанию"
-                  onChange={(e) => setTopK(e.target.value)}
+                  min={1}
+                  value={timeLimitMinutes}
+                  placeholder="без лимита"
+                  onChange={(e) => setTimeLimitMinutes(e.target.value)}
+                  validationState={err('timeLimitMinutes') ? 'error' : undefined}
                 />
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
+              </Field>
+            </Inline>
 
-      {/* Ф5.8e: приоритет и watchdog — параметры очереди, не генерации. */}
-      <div css={{ display: 'flex', gap: theme.spacing.sm }}>
-        <div css={{ flex: 1 }}>
-          <Typography.Text color="secondary">Приоритет (0–10)</Typography.Text>
-          <Input
-            componentId="zala.jobs.form.priority"
-            type="number"
-            min={0}
-            max={10}
-            value={priority}
-            onChange={(e) => setPriority(e.target.value)}
-          />
-          <Typography.Text color="secondary" css={{ fontSize: 12 }}>
-            Больше = раньше в очереди.
-          </Typography.Text>
-        </div>
-        <div css={{ flex: 1 }}>
-          <Typography.Text color="secondary">Лимит времени, мин (пусто — без лимита)</Typography.Text>
-          <Input
-            componentId="zala.jobs.form.time_limit_minutes"
-            type="number"
-            min={1}
-            value={timeLimitMinutes}
-            placeholder="без лимита"
-            onChange={(e) => setTimeLimitMinutes(e.target.value)}
-          />
-          <Typography.Text color="secondary" css={{ fontSize: 12 }}>
-            По истечении задача прерывается.
-          </Typography.Text>
-        </div>
-      </div>
-
-      {/* Тикет #16: роли — только те, что нужны выбранным датасетам. */}
-      {Object.keys(availableRoles).length > 0 && (
-        <div>
-          <Typography.Text color="secondary">Роли моделей</Typography.Text>
-          <Typography.Paragraph color="secondary" css={{ fontSize: 12, marginBottom: theme.spacing.xs }}>
-            Пусто = Inspect подставит модель прогона (GLM будет судить GLM).
-          </Typography.Paragraph>
-          <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.xs }}>
-            {Object.entries(availableRoles).map(([role, description]) => (
-              <div key={role} css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.xs }}>
-                <div css={{ display: 'flex', alignItems: 'center', gap: theme.spacing.sm }}>
-                  <Typography.Text css={{ width: 60 }}>{role}</Typography.Text>
-                  <div css={{ flex: 1 }}>
+            <Field label="Роли моделей" hint="Пусто — Inspect подставит модель прогона.">
+              <Stack gap="xs">
+                {Object.keys(availableRoles).map((role) => (
+                  <Inline key={role} gap="sm">
+                    <Text size="caption">{role}</Text>
                     <SimpleSelect
                       id={`zala-jobs-role-${role}`}
                       componentId="zala.jobs.form.model_role"
                       value={modelRoles[role] ?? ''}
                       onChange={({ target }) => setModelRoles((prev) => ({ ...prev, [role]: target.value }))}
                     >
-                      <SimpleSelectOption value="">— не задана —</SimpleSelectOption>
+                      <SimpleSelectOption value="">—</SimpleSelectOption>
                       {modelOptions.map((option) => (
                         <SimpleSelectOption key={option} value={option}>
                           {option}
                         </SimpleSelectOption>
                       ))}
                     </SimpleSelect>
-                  </div>
-                </div>
-                <Typography.Text color="secondary" css={{ fontSize: 12 }}>
-                  {description}
-                </Typography.Text>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+                  </Inline>
+                ))}
+              </Stack>
+            </Field>
 
-      <div>
-        <Typography.Text color="secondary">Время запуска (опционально)</Typography.Text>
-        <Input
-          componentId="zala.jobs.form.scheduled_at"
-          type="datetime-local"
-          value={scheduledAt}
-          onChange={(e) => setScheduledAt(e.target.value)}
-        />
+            <Inline gap="sm">
+              <Field label="top_p" htmlFor="zala-jobs-top-p">
+                <Input
+                  id="zala-jobs-top-p"
+                  componentId="zala.jobs.form.top_p"
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={topP}
+                  onChange={(e) => setTopP(e.target.value)}
+                />
+              </Field>
+              <Field label="top_k" htmlFor="zala-jobs-top-k">
+                <Input
+                  id="zala-jobs-top-k"
+                  componentId="zala.jobs.form.top_k"
+                  type="number"
+                  min={0}
+                  value={topK}
+                  onChange={(e) => setTopK(e.target.value)}
+                />
+              </Field>
+            </Inline>
+
+            <Field label="Время запуска (опционально)" htmlFor="zala-jobs-scheduled-at">
+              <Input
+                id="zala-jobs-scheduled-at"
+                componentId="zala.jobs.form.scheduled_at"
+                type="datetime-local"
+                value={scheduledAt}
+                onChange={(e) => setScheduledAt(e.target.value)}
+              />
+            </Field>
+          </Section>
+        ) : (
+          <button
+            type="button"
+            data-component-id="zala.jobs.form.advanced_toggle"
+            onClick={() => setAdvancedOpen(true)}
+            css={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: t.space.sm,
+              padding: t.space.md,
+              background: t.color.surface,
+              border: `1px solid ${t.color.border}`,
+              borderRadius: t.radius,
+              color: t.color.text,
+              cursor: 'pointer',
+              textAlign: 'left',
+            }}
+          >
+            <Stack gap="xs">
+              <Text bold size="label">
+                Расширенные параметры
+              </Text>
+              <Text tone="muted" size="caption">
+                Приоритет, лимит времени, роли моделей, system prompt
+              </Text>
+            </Stack>
+            <Text tone="muted">▾</Text>
+          </button>
+        )}
+
+        {submitError && (
+          <Alert componentId="zala.jobs.submit_error" type="error" message="Задача не создана" description={submitError} />
+        )}
       </div>
 
-      {submitError && (
-        <Alert
-          componentId="zala.jobs.submit_error"
-          type="error"
-          message="Задача не создана"
-          description={submitError}
-        />
-      )}
-      {submitNotice && (
-        <Alert
-          componentId="zala.jobs.submit_notice"
-          type="success"
-          message={submitNotice}
-          closable
-          onClose={() => setSubmitNotice(null)}
-        />
-      )}
-
-      <Button componentId="zala.jobs.submit" type="primary" onClick={onSubmit} disabled={!hasToken || isSubmitting}>
-        {isSubmitting ? 'Постановка…' : 'Поставить в очередь'}
-      </Button>
-      {!hasToken && (
-        <Typography.Text color="secondary">
-          Введите токен в шапке — без него постановка и действия недоступны.
-        </Typography.Text>
-      )}
-    </div>
+      <footer
+        css={{
+          position: 'sticky',
+          bottom: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: t.space.xs,
+          padding: t.space.sm,
+          background: t.color.bg,
+          borderTop: `1px solid ${t.color.border}`,
+        }}
+      >
+        <Text tone={errorCount > 0 ? 'danger' : 'muted'} size="caption">
+          {errorCount > 0 ? `${errorCount} ошибок — исправьте перед запуском` : summary}
+        </Text>
+        <Button componentId="zala.jobs.submit" type="primary" onClick={onSubmit} disabled={!canSubmit}>
+          {isSubmitting ? 'Ставим в очередь…' : 'Поставить в очередь'}
+        </Button>
+      </footer>
+    </aside>
   );
 };
 
