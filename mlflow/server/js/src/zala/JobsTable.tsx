@@ -1,0 +1,850 @@
+/**
+ * ZALABench — таблица очереди (Ф9, тикет T6).
+ *
+ * Презентационный компонент: данные, выделение, страница и колбэки приходят
+ * пропсами, сеть живёт в `JobsPage`. Разметка и стили — на примитивах
+ * `jobComposer/ui.tsx` и токенах `useTokens()`; хардкод-цветов нет.
+ *
+ * Состояния T-S1…T-S12 из спеки §5.6 достижимы из пропсов:
+ * пусто/фильтр без результатов (`jobs` пуст + `filtersActive`), загрузка
+ * (`loading`), ошибка загрузки (`loadError`), нет токена (`hasToken`),
+ * группы (`expandedGroups`), работа/выделение/конец списка — данными и
+ * `selection`/`page`/`total`. Ошибка действия — тост `actionError` (T-S11).
+ *
+ * `componentId` на `div` ставится как `data-component-id` (GOTCHAS п.201);
+ * на компонентах дизайн-системы — пропсом. Динамические id собираются
+ * заранее в `useMemo` (GOTCHAS п.202, п.209).
+ */
+import { useMemo } from 'react';
+import type { ReactNode } from 'react';
+import {
+  Button,
+  Checkbox,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  DangerIcon,
+  DropdownMenu,
+  GenericSkeleton,
+  SimpleSelect,
+  SimpleSelectOption,
+} from '@databricks/design-system';
+
+import type { ZalaJob } from './jobsApi';
+import { judgeKindsLabel } from './jobsApi';
+import type { JobStatus } from './jobComposer/ui';
+import { Banner, EmptyState, StatusBadge, useTokens } from './jobComposer/ui';
+
+/** Массовое действие над выделением (контракт `POST /jobs/bulk`). */
+export type BulkAction = 'cancel' | 'retry' | 'delete';
+
+export interface JobsTableProps {
+  jobs: ZalaJob[];
+  total: number;
+  page: number;
+  pageSize: number;
+  /** id выбранных задач. */
+  selection: string[];
+  /** id раскрытых групп; по умолчанию группа свёрнута. */
+  expandedGroups: string[];
+  loading: boolean;
+  loadError: string | null;
+  offline: boolean;
+  hasToken: boolean;
+  onToggle: (jobId: string, checked: boolean) => void;
+  onToggleGroup: (groupId: string) => void;
+  onSelectAll: (checked: boolean) => void;
+  onPage: (page: number) => void;
+  onSize: (size: number) => void;
+  onCancel: (jobId: string) => void;
+  onRetry: (jobId: string) => void;
+  onDelete: (jobId: string) => void;
+  onBulk: (action: BulkAction) => void;
+  onCancelGroup: (groupId: string) => void;
+  onRefresh: () => void;
+  onOpenRun: (jobId: string) => void;
+  /** Активны фильтры тулбара — отличает T-S10 от T-S1. */
+  filtersActive?: boolean;
+  onResetFilters?: () => void;
+  /** Причина ошибки последнего действия — тост T-S11. */
+  actionError?: string | null;
+  onDismissActionError?: () => void;
+  /** Открыть поповер токена в шапке (T-S4). */
+  onRequestToken?: () => void;
+}
+
+/** Высота строки из спеки §5.3. */
+const ROW_HEIGHT = 44;
+
+/** Сколько скелетонов показывать при загрузке (T-S2). */
+const SKELETON_ROWS = 7;
+
+/** Размеры страницы из спеки §5.5. */
+const PAGE_SIZES = [25, 50, 100] as const;
+
+/** Терминальные статусы: задача больше не идёт. */
+const TERMINAL_STATUSES = ['done', 'failed', 'cancelled', 'partial'] as const;
+
+/** Статусы, строку которых можно удалить (как в `JobsPage`). */
+const DELETABLE_STATUSES = ['pending', 'failed', 'done', 'cancelled', 'partial'] as const;
+
+/** Статусы, которые можно отменить. */
+const CANCELLABLE_STATUSES = ['pending', 'running'] as const;
+
+/** Статусы, которые можно повторить. */
+const RETRYABLE_STATUSES = ['failed', 'cancelled'] as const;
+
+/** Статусы, известные бейджу. */
+const KNOWN_STATUSES = ['done', 'failed', 'running', 'pending', 'cancelled', 'partial', 'retrying'] as const;
+
+const inList = (list: readonly string[], value: string): boolean => list.includes(value);
+
+/** Неизвестный статус показываем как `pending`, а не роняем бейдж. */
+const toJobStatus = (status: string): JobStatus => (inList(KNOWN_STATUSES, status) ? (status as JobStatus) : 'pending');
+
+/** Волосяная рамка — законное исключение из правила «никаких пикселей» (GOTCHAS п.199). */
+const hairline = (color: string) => `1px solid ${color}`;
+
+/** Короткий id для узких ячеек. */
+const shortId = (value: string): string => value.slice(0, 8);
+
+/**
+ * Подпись датасета под именем задачи (B-50): у судейского job'а датасета нет,
+ * бэкенд оставляет дефолт `Various eval` — показываем `judge_job`.
+ */
+const jobDatasetLabel = (job: ZalaJob): string => (job.taskName === 'judge' ? 'judge_job' : job.dataset || '—');
+
+/** Вторая строка ячейки «Задача»: `id · описание`. */
+const jobDescription = (job: ZalaJob): string => judgeKindsLabel(job.judgeKinds) || job.dataset || '—';
+
+const formatDateParts = (value: string | null): { date: string; time: string } => {
+  if (!value) {
+    return { date: '—', time: '' };
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return { date: '—', time: '' };
+  }
+  return {
+    date: date.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' }),
+    time: date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+  };
+};
+
+/** Длительность: finished - started; для running — до текущего момента. */
+const formatDuration = (startedAt: string | null, finishedAt: string | null): string => {
+  if (!startedAt) {
+    return '—';
+  }
+  const end = finishedAt ? new Date(finishedAt).getTime() : Date.now();
+  const ms = end - new Date(startedAt).getTime();
+  if (!Number.isFinite(ms) || ms < 0) {
+    return '—';
+  }
+  const totalSeconds = Math.floor(ms / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}ч ${minutes}м`;
+  }
+  if (minutes > 0) {
+    return `${minutes}м ${seconds}с`;
+  }
+  return `${seconds}с`;
+};
+
+/** Фокус в панель «Новая задача» (T-S1). */
+const focusComposer = (): void => {
+  const target =
+    document.querySelector<HTMLElement>('[data-component-id="zala.jobs.composer"]') ??
+    document.getElementById('zala-job-composer') ??
+    document.querySelector<HTMLElement>('[data-component-id^="zala.jobs.form."]');
+  target?.focus();
+};
+
+/** Фокус в кнопку токена в шапке (T-S4). */
+const focusHeaderToken = (): void => {
+  document.querySelector<HTMLElement>('[data-component-id="zala.jobs.header.token"]')?.focus();
+};
+
+interface ProgressBarProps {
+  value: number;
+  max: number;
+  tone: 'accent' | 'warn' | 'ok';
+}
+
+/** Полоса прогресса: дорожка `border`, заливка — тон состояния. */
+const ProgressBar = ({ value, max, tone }: ProgressBarProps) => {
+  const t = useTokens();
+  const percent = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
+  return (
+    <div
+      role="progressbar"
+      aria-valuemin={0}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      css={{ height: 4, borderRadius: 2, background: t.color.border, overflow: 'hidden' }}
+    >
+      <div css={{ width: `${percent}%`, height: '100%', background: t.color[tone] }} />
+    </div>
+  );
+};
+
+interface JobGroup {
+  groupId: string;
+  jobs: ZalaJob[];
+}
+
+type TableEntry = { kind: 'group'; group: JobGroup } | { kind: 'job'; job: ZalaJob };
+
+/** Группировка по `group_id`; группа стоит по первой задаче, дети — по `created_at`. */
+const buildEntries = (jobs: ZalaJob[], expandedGroups: string[]): TableEntry[] => {
+  const groups = new Map<string, JobGroup>();
+  const entries: TableEntry[] = [];
+  for (const job of jobs) {
+    if (!job.groupId) {
+      entries.push({ kind: 'job', job });
+      continue;
+    }
+    let group = groups.get(job.groupId);
+    if (!group) {
+      group = { groupId: job.groupId, jobs: [] };
+      groups.set(job.groupId, group);
+      entries.push({ kind: 'group', group });
+    }
+    group.jobs.push(job);
+  }
+  const expanded = new Set(expandedGroups);
+  const rows: TableEntry[] = [];
+  for (const entry of entries) {
+    if (entry.kind === 'job') {
+      rows.push(entry);
+      continue;
+    }
+    entry.group.jobs.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    rows.push(entry);
+    if (expanded.has(entry.group.groupId)) {
+      for (const job of entry.group.jobs) {
+        rows.push({ kind: 'job', job });
+      }
+    }
+  }
+  return rows;
+};
+
+/** Таблица очереди: колонки, группы, выделение, пагинация, состояния. */
+export const JobsTable = ({
+  jobs,
+  total,
+  page,
+  pageSize,
+  selection,
+  expandedGroups,
+  loading,
+  loadError,
+  offline,
+  hasToken,
+  onToggle,
+  onToggleGroup,
+  onSelectAll,
+  onPage,
+  onSize,
+  onCancel,
+  onRetry,
+  onDelete,
+  onBulk,
+  onCancelGroup,
+  onRefresh,
+  onOpenRun,
+  filtersActive = false,
+  onResetFilters,
+  actionError = null,
+  onDismissActionError,
+  onRequestToken,
+}: JobsTableProps) => {
+  const t = useTokens();
+
+  const entries = useMemo(() => buildEntries(jobs, expandedGroups), [jobs, expandedGroups]);
+
+  const selected = useMemo(() => new Set(selection), [selection]);
+  const allSelected = jobs.length > 0 && jobs.every((job) => selected.has(job.jobId));
+  const someSelected = jobs.some((job) => selected.has(job.jobId));
+
+  const offset = (page - 1) * pageSize;
+  const shownTo = Math.min(offset + jobs.length, total);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const pagerInactive = total === 0 || pageCount <= 1;
+
+  const pageButtons = useMemo(() => {
+    const count = Math.min(3, pageCount);
+    const start = Math.min(Math.max(1, page - 1), Math.max(1, pageCount - 2));
+    return Array.from({ length: count }, (_, index) => {
+      const value = start + index;
+      return { value, componentId: `zala.jobs.pager.page.${value}` };
+    });
+  }, [page, pageCount]);
+
+  const isEmpty = jobs.length === 0 && !loading && !loadError;
+
+  const headerCell = (componentId: string, flex: number, label: ReactNode) => (
+    <div
+      role="columnheader"
+      data-component-id={componentId}
+      css={{ flex, minWidth: 0, fontSize: t.fontSize.caption, fontWeight: t.fontWeight.bold, color: t.color.muted }}
+    >
+      {label}
+    </div>
+  );
+
+  const renderJobRow = (job: ZalaJob) => {
+    const isSelected = selected.has(job.jobId);
+    const status = toJobStatus(job.status);
+    const roleEntries = Object.entries(job.modelRoles || {});
+    const rolesTitle =
+      roleEntries.length > 0 ? roleEntries.map(([role, roleModel]) => `${role}: ${roleModel}`).join('\n') : undefined;
+    const canCancel = inList(CANCELLABLE_STATUSES, job.status);
+    const canRetry = inList(RETRYABLE_STATUSES, job.status);
+    const canDelete = inList(DELETABLE_STATUSES, job.status);
+    const created = formatDateParts(job.createdAt);
+    return (
+      <div
+        key={job.jobId}
+        role="row"
+        data-component-id="zala.jobs.table.row"
+        css={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: t.space.sm,
+          minHeight: ROW_HEIGHT,
+          padding: `0 ${t.space.sm}px`,
+          borderBottom: hairline(t.color.border),
+          background: isSelected ? t.color.accentSoft : 'transparent',
+          '&:hover': { background: isSelected ? t.color.accentSoft : t.color.surface2 },
+        }}
+      >
+        <div role="cell" css={{ width: 20, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+          <Checkbox
+            componentId="zala.jobs.table.row.checkbox"
+            isChecked={isSelected}
+            onChange={(checked) => onToggle(job.jobId, checked)}
+            aria-label={`Выбрать задачу ${shortId(job.jobId)}`}
+          />
+        </div>
+        <div role="cell" css={{ flex: 3, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+          <div css={{ display: 'flex', alignItems: 'center', gap: t.space.xs, minWidth: 0 }}>
+            <span
+              css={{
+                fontSize: t.fontSize.body,
+                color: t.color.text,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {job.taskName}
+            </span>
+            <span
+              css={{
+                flexShrink: 0,
+                padding: `0 ${t.space.xs}px`,
+                fontSize: t.fontSize.caption,
+                color: t.color.muted,
+                background: t.color.surface2,
+                border: hairline(t.color.border),
+                borderRadius: t.radius,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {jobDatasetLabel(job)}
+            </span>
+          </div>
+          <span
+            css={{
+              fontSize: t.fontSize.caption,
+              color: t.color.muted,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {shortId(job.jobId)} · {jobDescription(job)}
+          </span>
+        </div>
+        <div
+          role="cell"
+          title={rolesTitle}
+          css={{
+            flex: 1.5,
+            minWidth: 0,
+            fontSize: t.fontSize.body,
+            color: t.color.text,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {job.model}
+        </div>
+        <div role="cell" css={{ flex: 1.2, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <StatusBadge status={status} />
+          {job.status === 'running' ? (
+            <>
+              <ProgressBar value={job.progressDone} max={job.progressTotal ?? job.progressDone + 1} tone="accent" />
+              <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>
+                {job.progressDone}/{job.progressTotal ?? '?'}
+              </span>
+            </>
+          ) : null}
+          {job.status === 'pending' ? (
+            <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>
+              {job.queueAhead > 0 ? `ждёт воркера · ${job.queueAhead} впереди` : 'ждёт воркера'}
+            </span>
+          ) : null}
+          {job.status === 'partial' ? (
+            <span css={{ fontSize: t.fontSize.caption, color: t.color.warn }}>
+              {job.progressTotal != null ? `${job.progressDone} из ${job.progressTotal} сэмплов, прервано` : 'прервано'}
+            </span>
+          ) : null}
+        </div>
+        <div role="cell" css={{ flex: 1.4, minWidth: 0, display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
+          <span css={{ fontSize: t.fontSize.body, color: t.color.text }}>{created.date}</span>
+          {created.time ? (
+            <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>{created.time}</span>
+          ) : null}
+        </div>
+        <div role="cell" css={{ flex: 1, minWidth: 0, fontSize: t.fontSize.body, color: t.color.text }}>
+          {formatDuration(job.startedAt, job.finishedAt)}
+        </div>
+        <div role="cell" css={{ flex: 0.7, minWidth: 0, fontSize: t.fontSize.body, color: t.color.text }}>
+          {job.attempts}
+        </div>
+        <div
+          role="cell"
+          title={job.error ?? undefined}
+          css={{
+            flex: 2,
+            minWidth: 0,
+            fontSize: t.fontSize.caption,
+            color: job.error ? t.color.danger : t.color.muted,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {job.error || '—'}
+        </div>
+        <div
+          role="cell"
+          css={{
+            flex: 1.6,
+            minWidth: 0,
+            display: 'flex',
+            justifyContent: 'flex-end',
+            opacity: hasToken ? 1 : 0.55,
+          }}
+        >
+          {job.status === 'running' ? (
+            <Button componentId="zala.jobs.cancel" onClick={() => onCancel(job.jobId)} disabled={!hasToken}>
+              Остановить
+            </Button>
+          ) : (
+            <DropdownMenu.Root modal={false}>
+              <DropdownMenu.Trigger asChild>
+                <Button componentId="zala.jobs.row_menu" aria-label={`Действия с задачей ${shortId(job.jobId)}`}>
+                  …
+                </Button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Content side="left">
+                <DropdownMenu.Item
+                  componentId="zala.jobs.cancel"
+                  disabled={!hasToken || !canCancel}
+                  onSelect={() => onCancel(job.jobId)}
+                >
+                  Отменить
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  componentId="zala.jobs.retry"
+                  disabled={!hasToken || !canRetry}
+                  onSelect={() => onRetry(job.jobId)}
+                >
+                  Повторить
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  componentId="zala.jobs.delete"
+                  disabled={!hasToken || !canDelete}
+                  onSelect={() => onDelete(job.jobId)}
+                >
+                  Удалить
+                </DropdownMenu.Item>
+                <DropdownMenu.Separator />
+                <DropdownMenu.Item
+                  componentId="zala.jobs.open_run"
+                  disabled={job.status === 'pending'}
+                  onSelect={() => onOpenRun(job.jobId)}
+                >
+                  Открыть run
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Root>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderGroupRow = (group: JobGroup) => {
+    const expanded = expandedGroups.includes(group.groupId);
+    const done = group.jobs.filter((job) => inList(TERMINAL_STATUSES, job.status)).length;
+    const groupSelected = group.jobs.every((job) => selected.has(job.jobId));
+    const groupPartiallySelected = !groupSelected && group.jobs.some((job) => selected.has(job.jobId));
+    const hasActive = group.jobs.some((job) => inList(CANCELLABLE_STATUSES, job.status));
+    const label = shortId(group.groupId);
+    return (
+      <div
+        key={`group:${group.groupId}`}
+        role="row"
+        aria-expanded={expanded}
+        data-component-id="zala.jobs.table.group"
+        css={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: t.space.sm,
+          minHeight: ROW_HEIGHT,
+          padding: `0 ${t.space.sm}px`,
+          borderBottom: hairline(t.color.border),
+          background: t.color.warnSoft,
+        }}
+      >
+        <div role="cell" css={{ width: 20, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+          <Checkbox
+            componentId="zala.jobs.table.group.checkbox"
+            isChecked={groupSelected}
+            isDisabled={group.jobs.length === 0}
+            onChange={(checked) => group.jobs.forEach((job) => onToggle(job.jobId, checked))}
+            aria-label={`Выбрать все задачи группы ${label}`}
+            dangerouslySetAntdProps={{ indeterminate: groupPartiallySelected }}
+          />
+        </div>
+        <div role="cell" css={{ flex: 3, minWidth: 0, display: 'flex', alignItems: 'center', gap: t.space.xs }}>
+          <Button
+            componentId="zala.jobs.table.group.toggle"
+            type="tertiary"
+            aria-expanded={expanded}
+            aria-label={`${expanded ? 'Свернуть' : 'Раскрыть'} составной прогон ${label}`}
+            icon={expanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
+            onClick={() => onToggleGroup(group.groupId)}
+          />
+          <span
+            css={{
+              fontSize: t.fontSize.body,
+              fontWeight: t.fontWeight.bold,
+              color: t.color.text,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            Составной прогон {label}
+          </span>
+        </div>
+        <div role="cell" css={{ flex: 5.8, minWidth: 0, display: 'flex', alignItems: 'center', gap: t.space.sm }}>
+          <span css={{ flexShrink: 0, fontSize: t.fontSize.caption, color: t.color.warn }}>
+            {done} из {group.jobs.length} готово
+          </span>
+          <div css={{ flex: 1, minWidth: 40 }}>
+            <ProgressBar value={done} max={group.jobs.length} tone="warn" />
+          </div>
+        </div>
+        <div role="cell" css={{ flex: 2, minWidth: 0 }} />
+        <div role="cell" css={{ flex: 1.6, minWidth: 0, display: 'flex', justifyContent: 'flex-end' }}>
+          <Button
+            componentId="zala.jobs.group.cancel"
+            onClick={() => onCancelGroup(group.groupId)}
+            disabled={!hasToken || !hasActive}
+          >
+            Отменить группу
+          </Button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderBody = () => {
+    if (loading && jobs.length === 0) {
+      return Array.from({ length: SKELETON_ROWS }, (_, index) => (
+        <div
+          key={`skeleton:${index}`}
+          role="row"
+          css={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: t.space.sm,
+            minHeight: ROW_HEIGHT,
+            padding: `0 ${t.space.sm}px`,
+            borderBottom: hairline(t.color.border),
+          }}
+        >
+          <div role="cell" css={{ flex: 1 }}>
+            <GenericSkeleton style={{ width: '70%', height: 12 }} />
+          </div>
+          <div role="cell" css={{ flex: 1 }}>
+            <GenericSkeleton style={{ width: '40%', height: 12 }} />
+          </div>
+          <div role="cell" css={{ flex: 1 }}>
+            <GenericSkeleton style={{ width: '55%', height: 12 }} />
+          </div>
+        </div>
+      ));
+    }
+    if (loadError && jobs.length === 0) {
+      return (
+        <div
+          role="row"
+          css={{ display: 'flex', alignItems: 'center', minHeight: ROW_HEIGHT, padding: `0 ${t.space.sm}px` }}
+        >
+          <div role="cell" css={{ flex: 1, fontSize: t.fontSize.body, color: t.color.muted }}>
+            API недоступен
+          </div>
+        </div>
+      );
+    }
+    if (isEmpty) {
+      return (
+        <div role="row">
+          <div role="cell">
+            {filtersActive ? (
+              <EmptyState
+                componentId="zala.jobs.table.empty_filtered"
+                title="Ничего не найдено"
+                description="По выбранным фильтрам задач нет."
+                action={
+                  <Button componentId="zala.jobs.table.reset_filters" onClick={onResetFilters ?? onRefresh}>
+                    Сбросить фильтры
+                  </Button>
+                }
+              />
+            ) : (
+              <EmptyState
+                componentId="zala.jobs.table.empty"
+                title="В очереди пока пусто"
+                description="Поставьте задачу в панели справа — она появится здесь."
+                action={
+                  <Button componentId="zala.jobs.table.new_task" onClick={focusComposer}>
+                    Новая задача
+                  </Button>
+                }
+              />
+            )}
+          </div>
+        </div>
+      );
+    }
+    return entries.map((entry) => (entry.kind === 'group' ? renderGroupRow(entry.group) : renderJobRow(entry.job)));
+  };
+
+  return (
+    <div
+      data-component-id="zala.jobs.table"
+      css={{ display: 'flex', flexDirection: 'column', gap: t.space.sm, minWidth: 0 }}
+    >
+      {loadError ? (
+        <Banner
+          componentId="zala.jobs.table.load_error"
+          variant="danger"
+          action={
+            <Button componentId="zala.jobs.table.load_error.retry" onClick={onRefresh}>
+              Повторить
+            </Button>
+          }
+        >
+          API недоступен: {loadError}
+        </Banner>
+      ) : null}
+      {offline ? (
+        <Banner
+          componentId="zala.jobs.table.offline"
+          variant="warn"
+          action={
+            <Button componentId="zala.jobs.table.offline.retry" onClick={onRefresh}>
+              Повторить
+            </Button>
+          }
+        >
+          Нет соединения с сервисом — данные могут быть устаревшими.
+        </Banner>
+      ) : null}
+      {!hasToken ? (
+        <Banner
+          componentId="zala.jobs.table.no_token"
+          variant="info"
+          action={
+            <Button componentId="zala.jobs.table.request_token" onClick={onRequestToken ?? focusHeaderToken}>
+              Ввести токен
+            </Button>
+          }
+        >
+          Токен не задан — действия с задачами недоступны.
+        </Banner>
+      ) : null}
+      {selection.length > 0 ? (
+        <div
+          data-component-id="zala.jobs.bulk"
+          css={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: t.space.sm,
+            padding: `${t.space.xs}px ${t.space.sm}px`,
+            background: t.color.accentSoft,
+            border: hairline(t.color.accent),
+            borderRadius: t.radius,
+          }}
+        >
+          <span css={{ fontSize: t.fontSize.body, color: t.color.text }}>Выбрано {selection.length}</span>
+          <Button componentId="zala.jobs.bulk.cancel" onClick={() => onBulk('cancel')} disabled={!hasToken}>
+            Отменить
+          </Button>
+          <Button componentId="zala.jobs.bulk.delete" onClick={() => onBulk('delete')} disabled={!hasToken}>
+            Удалить
+          </Button>
+          <Button componentId="zala.jobs.bulk.retry" onClick={() => onBulk('retry')} disabled={!hasToken}>
+            Повторить
+          </Button>
+          <Button componentId="zala.jobs.bulk.clear" onClick={() => onSelectAll(false)}>
+            Снять выбор
+          </Button>
+        </div>
+      ) : null}
+      <div
+        role="table"
+        aria-label="Очередь задач"
+        aria-busy={loading}
+        css={{
+          display: 'flex',
+          flexDirection: 'column',
+          maxHeight: 'min(62vh, 640px)',
+          overflow: 'auto',
+          border: hairline(t.color.border),
+          borderRadius: t.radius,
+          background: t.color.surface,
+        }}
+      >
+        <div
+          role="row"
+          css={{
+            position: 'sticky',
+            top: 0,
+            zIndex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            gap: t.space.sm,
+            minHeight: 36,
+            padding: `0 ${t.space.sm}px`,
+            background: t.color.surface2,
+            borderBottom: hairline(t.color.border),
+          }}
+        >
+          <div role="columnheader" css={{ width: 20, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+            <Checkbox
+              componentId="zala.jobs.table.select_all"
+              isChecked={allSelected}
+              isDisabled={jobs.length === 0}
+              onChange={onSelectAll}
+              aria-label="Выбрать все на странице"
+              dangerouslySetAntdProps={{ indeterminate: someSelected && !allSelected }}
+            />
+          </div>
+          {headerCell('zala.jobs.task_header', 3, 'Задача')}
+          {headerCell('zala.jobs.model_header', 1.5, 'Модель')}
+          {headerCell('zala.jobs.status_header', 1.2, 'Статус')}
+          {headerCell('zala.jobs.created_header', 1.4, 'Создан')}
+          {headerCell('zala.jobs.duration_header', 1, 'Длительность')}
+          {headerCell('zala.jobs.attempts_header', 0.7, 'Попытки')}
+          {headerCell('zala.jobs.error_header', 2, 'Ошибка')}
+          {headerCell('zala.jobs.actions_header', 1.6, 'Действия')}
+          {loading ? (
+            <span css={{ fontSize: t.fontSize.caption, color: t.color.muted, flexShrink: 0 }}>Обновляем…</span>
+          ) : null}
+        </div>
+        {renderBody()}
+      </div>
+      <div css={{ display: 'flex', alignItems: 'center', gap: t.space.sm, justifyContent: 'flex-end' }}>
+        <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>
+          {shownTo} из {total}
+        </span>
+        <SimpleSelect
+          id="zala-jobs-pager-size"
+          componentId="zala.jobs.pager.size"
+          aria-label="Размер страницы"
+          value={String(pageSize)}
+          onChange={({ target }) => onSize(Number(target.value))}
+        >
+          {PAGE_SIZES.map((size) => (
+            <SimpleSelectOption key={size} value={String(size)}>
+              {size}
+            </SimpleSelectOption>
+          ))}
+        </SimpleSelect>
+        <Button
+          componentId="zala.jobs.pager.prev"
+          aria-label="Предыдущая страница"
+          onClick={() => onPage(page - 1)}
+          disabled={pagerInactive || page <= 1}
+        >
+          ‹
+        </Button>
+        {pageButtons.map((item) => (
+          <Button
+            key={item.value}
+            componentId={item.componentId}
+            type={item.value === page ? 'primary' : 'tertiary'}
+            aria-label={`Страница ${item.value}`}
+            aria-current={item.value === page ? 'page' : undefined}
+            onClick={() => onPage(item.value)}
+            disabled={pagerInactive}
+          >
+            {item.value}
+          </Button>
+        ))}
+        <Button
+          componentId="zala.jobs.pager.next"
+          aria-label="Следующая страница"
+          onClick={() => onPage(page + 1)}
+          disabled={pagerInactive || page >= pageCount}
+        >
+          ›
+        </Button>
+      </div>
+      {actionError ? (
+        <div
+          role="status"
+          data-component-id="zala.jobs.action_error"
+          css={{
+            position: 'fixed',
+            right: t.space.lg,
+            bottom: t.space.lg,
+            zIndex: 10,
+            display: 'flex',
+            alignItems: 'center',
+            gap: t.space.sm,
+            maxWidth: 420,
+            padding: t.space.sm,
+            background: t.color.dangerSoft,
+            border: hairline(t.color.dangerBorder),
+            borderRadius: t.radius,
+            boxShadow: `0 4px 12px ${t.color.border}`,
+            fontSize: t.fontSize.caption,
+            color: t.color.text,
+          }}
+        >
+          <DangerIcon size={14} style={{ color: t.color.danger, flexShrink: 0 }} />
+          <span css={{ flex: 1, minWidth: 0 }}>{actionError}</span>
+          {onDismissActionError ? (
+            <Button componentId="zala.jobs.action_error.dismiss" onClick={onDismissActionError}>
+              Закрыть
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+};
