@@ -326,6 +326,20 @@ export const bulkJobs = async (
 ): Promise<ZalaBulkResult> =>
   request<ZalaBulkResult>('/jobs/bulk', { method: 'POST', body: JSON.stringify({ action, ids }) }, token);
 
+/** Прогон, поставленный задачей (Ф9 §5.3): для кнопки «Открыть run». */
+export interface ZalaJobRun {
+  runId: string;
+  experimentId: string;
+}
+
+/** Найти прогон задачи по тегу `zala.job_id`; нет прогона — 404. */
+export const getJobRun = async (jobId: string): Promise<ZalaJobRun> => {
+  const raw = await request<{ run_id: string; experiment_id: string }>(
+    `/jobs/${encodeURIComponent(jobId)}/run`,
+  );
+  return { runId: raw.run_id, experimentId: raw.experiment_id };
+};
+
 /** Отменить все pending/running задачи составного прогона (Ф9 §6.3). */
 export const cancelGroup = async (groupId: string, token: string): Promise<ZalaBulkResult> =>
   request<ZalaBulkResult>(`/groups/${encodeURIComponent(groupId)}/cancel`, { method: 'POST' }, token);

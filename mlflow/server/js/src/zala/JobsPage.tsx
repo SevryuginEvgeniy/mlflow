@@ -16,7 +16,7 @@ import { LONGCTX_DEFAULTS, buildLongctxKnobs, isLongctxSelected } from './longct
 import { firstErrorField, validateJobForm } from './jobComposer/validation';
 import type { ValidationErrors } from './jobComposer/validation';
 import type { ZalaEstimate, ZalaJob } from './jobsApi';
-import { bulkJobs, cancelGroup, judgeKindsLabel } from './jobsApi';
+import { bulkJobs, cancelGroup, getJobRun, judgeKindsLabel } from './jobsApi';
 import {
   ZalaApiError,
   apiHealth,
@@ -1042,10 +1042,17 @@ export const JobsPage = () => {
     [token, refresh],
   );
 
-  /** Открыть прогон в MLflow: ищем по тегу `zala.job_id`. */
-  const onOpenRun = useCallback((jobId: string) => {
-    const filter = `tags.\`zala.job_id\` = '${jobId}'`;
-    window.open(`#/experiments?searchFilter=${encodeURIComponent(filter)}`, '_blank');
+  /**
+   * Открыть прогон задачи (Ф9 §5.3): сервер находит run по тегу
+   * `zala.job_id`, открываем страницу прогона в MLflow.
+   */
+  const onOpenRun = useCallback(async (jobId: string) => {
+    try {
+      const run = await getJobRun(jobId);
+      window.open(`#/experiments/${run.experimentId}/runs/${run.runId}`, '_blank');
+    } catch (e: unknown) {
+      setActionError(`Прогон не найден: ${errorText(e)}`);
+    }
   }, []);
 
   /** E1: сервис недоступен (сетевая ошибка) — отдельный Alert с повтором. */

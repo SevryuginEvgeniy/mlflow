@@ -116,6 +116,23 @@ const jobDatasetLabel = (job: ZalaJob): string => (job.taskName === 'judge' ? 'j
 /** Вторая строка ячейки «Задача»: `id · описание`. */
 const jobDescription = (job: ZalaJob): string => judgeKindsLabel(job.judgeKinds) || job.dataset || '—';
 
+/**
+ * Обратный отсчёт до отложенного запуска (Ф9 V4): «через 2 ч 10 мин».
+ * Меньше минуты — «меньше минуты», чтобы не мигало секундами.
+ */
+const formatCountdown = (deltaMs: number): string => {
+  const minutes = Math.max(0, Math.round(deltaMs / 60000));
+  if (minutes < 1) {
+    return 'меньше минуты';
+  }
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours === 0) {
+    return `через ${rest} мин`;
+  }
+  return rest === 0 ? `через ${hours} ч` : `через ${hours} ч ${rest} мин`;
+};
+
 const formatDateParts = (value: string | null): { date: string; time: string } => {
   if (!value) {
     return { date: '—', time: '' };
@@ -325,8 +342,9 @@ export const JobsTable = ({
     const scheduledDate = job.scheduledAt ? new Date(job.scheduledAt) : null;
     const scheduledLater = job.status === 'pending' && Boolean(scheduledDate && scheduledDate.getTime() > Date.now());
     const scheduledTime = scheduledDate
-      ? scheduledDate.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+      ? scheduledDate.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
       : '';
+    const countdown = scheduledDate ? formatCountdown(scheduledDate.getTime() - Date.now()) : '';
     return (
       <div
         key={job.jobId}
@@ -409,7 +427,7 @@ export const JobsTable = ({
           {job.model}
         </div>
         <div role="cell" css={{ flex: 1.2, minWidth: 84, display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <StatusBadge status={status} />
+          <StatusBadge status={status} label={scheduledLater ? 'отложена' : undefined} />
           {job.status === 'running' ? (
             <>
               <ProgressBar value={job.progressDone} max={job.progressTotal ?? job.progressDone + 1} tone="accent" />
@@ -418,14 +436,16 @@ export const JobsTable = ({
               </span>
             </>
           ) : null}
-          {job.status === 'pending' ? (
+          {/* Ф9 V4: отложенная задача — бейдж «отложена» и одна строка
+              «14:30 · через 2 ч»; «ждёт воркера» в этом случае не нужен. */}
+          {scheduledLater ? (
+            <span css={{ fontSize: t.fontSize.caption, color: t.color.warn }}>
+              {scheduledTime} · {countdown}
+            </span>
+          ) : job.status === 'pending' ? (
             <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>
               {job.queueAhead > 0 ? `ждёт воркера · ${job.queueAhead} впереди` : 'ждёт воркера'}
             </span>
-          ) : null}
-          {/* Ф9: отложенный запуск — иначе задача выглядит зависшей. */}
-          {scheduledLater ? (
-            <span css={{ fontSize: t.fontSize.caption, color: t.color.warn }}>запуск в {scheduledTime}</span>
           ) : null}
           {job.status === 'partial' ? (
             <span css={{ fontSize: t.fontSize.caption, color: t.color.warn }}>
