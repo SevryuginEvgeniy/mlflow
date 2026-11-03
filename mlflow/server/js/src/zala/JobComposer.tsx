@@ -454,16 +454,6 @@ export const JobComposer = ({
           </Field>
 
           <Inline gap="sm">
-            <Field label="Seed" error={err('seed')} htmlFor="zala-jobs-seed">
-              <Input
-                id="zala-jobs-seed"
-                componentId="zala.jobs.form.seed"
-                type="number"
-                value={seed}
-                onChange={(e) => setSeed(e.target.value)}
-                validationState={err('seed') ? 'error' : undefined}
-              />
-            </Field>
             <Field label="Эпохи" error={err('epochs')} htmlFor="zala-jobs-epochs">
               <Input
                 id="zala-jobs-epochs"
@@ -475,7 +465,7 @@ export const JobComposer = ({
                 validationState={err('epochs') ? 'error' : undefined}
               />
             </Field>
-            <Field label="Параллельные запросы" htmlFor="zala-jobs-max-samples">
+            <Field label="Потоков" htmlFor="zala-jobs-max-samples">
               <Input
                 id="zala-jobs-max-samples"
                 componentId="zala.jobs.form.max_samples"
@@ -492,7 +482,7 @@ export const JobComposer = ({
 
         <Section componentId="zala.jobs.form.generation_section" title="Параметры генерации">
           <Inline gap="sm">
-            <Field label="Temperature (0.0–2.0)" error={err('temperature')} htmlFor="zala-jobs-temperature">
+            <Field label="Temperature" error={err('temperature')} htmlFor="zala-jobs-temperature">
               <Input
                 id="zala-jobs-temperature"
                 componentId="zala.jobs.form.temperature"
@@ -505,7 +495,7 @@ export const JobComposer = ({
                 validationState={err('temperature') ? 'error' : undefined}
               />
             </Field>
-            <Field label="Max tokens (пусто — без лимита)" error={err('maxTokens')} htmlFor="zala-jobs-max-tokens">
+            <Field label="Max tokens" error={err('maxTokens')} htmlFor="zala-jobs-max-tokens">
               <Input
                 id="zala-jobs-max-tokens"
                 componentId="zala.jobs.form.max_tokens"
@@ -517,7 +507,10 @@ export const JobComposer = ({
                 validationState={err('maxTokens') ? 'error' : undefined}
               />
             </Field>
-            <Field label="Лимит сэмплов (пусто — весь датасет)" error={err('sampleLimit')} htmlFor="zala-jobs-limit">
+          </Inline>
+
+          <Inline gap="sm">
+            <Field label="Лимит сэмплов" error={err('sampleLimit')} htmlFor="zala-jobs-limit">
               <Input
                 id="zala-jobs-limit"
                 componentId="zala.jobs.form.limit"
@@ -529,10 +522,7 @@ export const JobComposer = ({
                 validationState={err('sampleLimit') ? 'error' : undefined}
               />
             </Field>
-          </Inline>
-
-          <Inline gap="sm">
-            <Field label="Уровень reasoning (thinking)" htmlFor="zala-jobs-reasoning">
+            <Field label="Thinking" htmlFor="zala-jobs-reasoning">
               <SimpleSelect
                 id="zala-jobs-reasoning"
                 componentId="zala.jobs.form.reasoning_effort"
@@ -546,7 +536,10 @@ export const JobComposer = ({
                 ))}
               </SimpleSelect>
             </Field>
-            <Field label="Песочница (агентские таски)" htmlFor="zala-jobs-sandbox">
+          </Inline>
+
+          <Inline gap="sm">
+            <Field label="Песочница" htmlFor="zala-jobs-sandbox">
               <SimpleSelect
                 id="zala-jobs-sandbox"
                 componentId="zala.jobs.form.sandbox"
@@ -562,17 +555,39 @@ export const JobComposer = ({
             </Field>
           </Inline>
 
-          <Field
-            label="System prompt (только для своих тасков)"
-            hint="Для внешнего датасета system prompt вшит в inspect_evals — поле не используется."
-            htmlFor="zala-jobs-system-prompt"
-          >
+          {/* Ф9: роли нужны только датасетам, которые их объявляют. */}
+          {Object.keys(availableRoles).length > 0 ? (
+            <Field label="Роли моделей" hint="Пусто — модель прогона.">
+              <Stack gap="xs">
+                {Object.keys(availableRoles).map((role) => (
+                  <Inline key={role} gap="sm">
+                    <Text size="caption">{role}</Text>
+                    <SimpleSelect
+                      id={`zala-jobs-role-${role}`}
+                      componentId="zala.jobs.form.model_role"
+                      value={modelRoles[role] ?? ''}
+                      onChange={({ target }) => setModelRoles((prev) => ({ ...prev, [role]: target.value }))}
+                    >
+                      <SimpleSelectOption value="">—</SimpleSelectOption>
+                      {modelOptions.map((option) => (
+                        <SimpleSelectOption key={option} value={option}>
+                          {option}
+                        </SimpleSelectOption>
+                      ))}
+                    </SimpleSelect>
+                  </Inline>
+                ))}
+              </Stack>
+            </Field>
+          ) : null}
+
+          <Field label="Время запуска" hint="Пусто — сразу; иначе задача ждёт назначенного времени." htmlFor="zala-jobs-scheduled-at">
             <Input
-              id="zala-jobs-system-prompt"
-              componentId="zala.jobs.form.system_prompt"
-              value={systemPrompt}
-              onChange={(e) => setSystemPrompt(e.target.value)}
-              placeholder="Пусто — системный промпт таска по умолчанию"
+              id="zala-jobs-scheduled-at"
+              componentId="zala.jobs.form.scheduled_at"
+              type="datetime-local"
+              value={scheduledAt}
+              onChange={(e) => setScheduledAt(e.target.value)}
             />
           </Field>
 
@@ -647,20 +662,54 @@ export const JobComposer = ({
         </Section>
 
         {advancedOpen ? (
-          <Section componentId="zala.jobs.form.advanced_section" title="Расширенные параметры" hint="необязательно">
-            <Inline gap="sm">
-              <ActionButton componentId="zala.jobs.form.advanced_toggle" type="link" onClick={() => setAdvancedOpen(false)}>
-                Свернуть
-              </ActionButton>
-            </Inline>
-
-            <Inline gap="sm">
-              <Field
-                label="Приоритет (0–10)"
-                hint="Больше — раньше в очереди."
-                error={err('priority')}
-                htmlFor="zala-jobs-priority"
+          <section
+            data-component-id="zala.jobs.form.advanced_section"
+            css={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: t.space.sm,
+              padding: t.space.md,
+              background: t.color.surface,
+              border: `1px solid ${t.color.border}`,
+              borderRadius: t.radius,
+            }}
+          >
+            {/* Свернуть — иконкой справа, как и раскрыть. */}
+            <div css={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: t.space.sm }}>
+              <Text bold size="title">
+                Расширенные параметры
+              </Text>
+              <button
+                type="button"
+                data-component-id="zala.jobs.form.advanced_toggle"
+                aria-label="Свернуть расширенные параметры"
+                aria-expanded
+                onClick={() => setAdvancedOpen(false)}
+                css={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                  width: 24,
+                  height: 24,
+                  padding: 0,
+                  background: 'transparent',
+                  border: `1px solid ${t.color.border}`,
+                  borderRadius: t.radius,
+                  color: t.color.muted,
+                  cursor: 'pointer',
+                }}
               >
+                ▴
+              </button>
+            </div>
+
+            <Field
+              label="Приоритет"
+              hint="Больше — раньше в очереди."
+              error={err('priority')}
+              htmlFor="zala-jobs-priority"
+            >
                 <Input
                   id="zala-jobs-priority"
                   componentId="zala.jobs.form.priority"
@@ -671,13 +720,14 @@ export const JobComposer = ({
                   onChange={(e) => setPriority(e.target.value)}
                   validationState={err('priority') ? 'error' : undefined}
                 />
-              </Field>
-              <Field
-                label="Лимит времени, мин (пусто — без лимита)"
-                hint="По истечении задача прерывается."
-                error={err('timeLimitMinutes')}
-                htmlFor="zala-jobs-time-limit"
-              >
+            </Field>
+
+            <Field
+              label="Лимит времени, мин"
+              hint="По истечении задача прерывается."
+              error={err('timeLimitMinutes')}
+              htmlFor="zala-jobs-time-limit"
+            >
                 <Input
                   id="zala-jobs-time-limit"
                   componentId="zala.jobs.form.time_limit_minutes"
@@ -688,33 +738,33 @@ export const JobComposer = ({
                   onChange={(e) => setTimeLimitMinutes(e.target.value)}
                   validationState={err('timeLimitMinutes') ? 'error' : undefined}
                 />
-              </Field>
-            </Inline>
+            </Field>
 
-            <Field label="Роли моделей" hint="Пусто — Inspect подставит модель прогона.">
-              <Stack gap="xs">
-                {Object.keys(availableRoles).map((role) => (
-                  <Inline key={role} gap="sm">
-                    <Text size="caption">{role}</Text>
-                    <SimpleSelect
-                      id={`zala-jobs-role-${role}`}
-                      componentId="zala.jobs.form.model_role"
-                      value={modelRoles[role] ?? ''}
-                      onChange={({ target }) => setModelRoles((prev) => ({ ...prev, [role]: target.value }))}
-                    >
-                      <SimpleSelectOption value="">—</SimpleSelectOption>
-                      {modelOptions.map((option) => (
-                        <SimpleSelectOption key={option} value={option}>
-                          {option}
-                        </SimpleSelectOption>
-                      ))}
-                    </SimpleSelect>
-                  </Inline>
-                ))}
-              </Stack>
+            <Field
+              label="System prompt"
+              hint="Только для своих тасков."
+              htmlFor="zala-jobs-system-prompt"
+            >
+              <Input
+                id="zala-jobs-system-prompt"
+                componentId="zala.jobs.form.system_prompt"
+                value={systemPrompt}
+                onChange={(e) => setSystemPrompt(e.target.value)}
+                placeholder="Пусто — промпт таска по умолчанию"
+              />
             </Field>
 
             <Inline gap="sm">
+              <Field label="Seed" error={err('seed')} htmlFor="zala-jobs-seed">
+                <Input
+                  id="zala-jobs-seed"
+                  componentId="zala.jobs.form.seed"
+                  type="number"
+                  value={seed}
+                  onChange={(e) => setSeed(e.target.value)}
+                  validationState={err('seed') ? 'error' : undefined}
+                />
+              </Field>
               <Field label="top_p" htmlFor="zala-jobs-top-p">
                 <Input
                   id="zala-jobs-top-p"
@@ -739,16 +789,7 @@ export const JobComposer = ({
               </Field>
             </Inline>
 
-            <Field label="Время запуска (опционально)" htmlFor="zala-jobs-scheduled-at">
-              <Input
-                id="zala-jobs-scheduled-at"
-                componentId="zala.jobs.form.scheduled_at"
-                type="datetime-local"
-                value={scheduledAt}
-                onChange={(e) => setScheduledAt(e.target.value)}
-              />
-            </Field>
-          </Section>
+          </section>
         ) : (
           <button
             type="button"

@@ -135,6 +135,7 @@ describe('JobComposer', () => {
     renderComposer({
       hasToken: false,
       selection: [],
+      advancedOpen: true,
       errors: { token: 'введите токен', seed: 'seed: ожидалось целое число', selection: 'выберите датасет' },
     });
     expect(screen.getByText(/Введите токен в шапке/)).toBeTruthy();
