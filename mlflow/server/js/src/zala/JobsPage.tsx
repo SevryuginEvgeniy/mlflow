@@ -25,6 +25,8 @@ import { JobComposer, NEW_EXPERIMENT_VALUE } from './JobComposer';
 import type { ZalaDatasetSummary } from './datasetsApi';
 import { listDatasets } from './datasetsApi';
 import { LONGCTX_DEFAULTS, buildLongctxKnobs, isLongctxSelected } from './longctxKnobs';
+import { firstErrorField, validateJobForm } from './jobComposer/validation';
+import type { ValidationErrors } from './jobComposer/validation';
 import type { ZalaEstimate, ZalaJob } from './jobsApi';
 import { judgeKindsLabel } from './jobsApi';
 import {
@@ -51,6 +53,22 @@ const TOKEN_STORAGE_KEY = 'zala.apiToken';
 
 /** Период автообновления очереди, мс. */
 const POLL_INTERVAL_MS = 5000;
+
+/**
+ * Поле формы → `componentId` контрола (Ф9 §7, E10). По этой карте фокус
+ * уходит на первое ошибочное поле.
+ */
+const FIELD_COMPONENT = {
+  token: 'zala.jobs.token',
+  selection: 'zala.jobs.form.dataset',
+  seed: 'zala.jobs.form.seed',
+  epochs: 'zala.jobs.form.epochs',
+  priority: 'zala.jobs.form.priority',
+  timeLimitMinutes: 'zala.jobs.form.time_limit_minutes',
+  temperature: 'zala.jobs.form.temperature',
+  maxTokens: 'zala.jobs.form.max_tokens',
+  sampleLimit: 'zala.jobs.form.limit',
+};
 
 /** Задержка debounce для оценки длительности, мс. */
 const ESTIMATE_DEBOUNCE_MS = 500;
@@ -212,6 +230,13 @@ export const JobsPage = () => {
   // статусу, а не всегда по «pending» — иначе она серая, когда очередь
   // пуста, хотя failed-задач полно.
   const [statusFilter, setStatusFilter] = useState<string>('');
+  // Ф9 §5.2–5.5: поиск, сортировка и пагинация списка.
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [sortKey, setSortKey] = useState<'created_at' | 'status' | 'model'>('created_at');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(50);
+  const [tokenOpen, setTokenOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<{ message: string; offline: boolean } | null>(null);
@@ -350,6 +375,8 @@ export const JobsPage = () => {
   }, [selectedExternalDatasets, externalDatasets]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // Ф9 §7: ошибки валидации по полям — считаются перед отправкой.
+  const [errors, setErrors] = useState<ValidationErrors>({});
   const [submitNotice, setSubmitNotice] = useState<string | null>(null);
 
   // Оценка длительности.
@@ -394,8 +421,12 @@ export const JobsPage = () => {
 
     try {
       const result = await listJobs({
-        limit: 100,
+        limit: pageSize,
+        offset: page * pageSize,
+        sort: sortKey,
+        order: sortOrder,
         ...(statusFilter ? { status: statusFilter } : {}),
+        ...(searchQuery.trim() ? { q: searchQuery.trim() } : {}),
       });
       setJobs(result.jobs);
       setTotal(result.total);
@@ -413,7 +444,7 @@ export const JobsPage = () => {
     }
 
     await Promise.all([healthPromise, livePromise]);
-  }, [statusFilter]);
+  }, [statusFilter, searchQuery, sortKey, sortOrder, page, pageSize]);
 
   // Опции формы: таски и модели из сервиса (не хардкод).
   useEffect(() => {
@@ -453,11 +484,14 @@ export const JobsPage = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Первичная загрузка + автообновление раз в 5 с.
+  // Первичная загрузка + автообновление раз в 5 с. Ф9 §2: пока вкладка
+  // скрыта, опрос не идёт — незачем дёргать API из фона.
   useEffect(() => {
     refresh(true);
     const timer = window.setInterval(() => {
-      refresh(false);
+      if (!document.hidden) {
+        refresh(false);
+      }
     }, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [refresh]);
@@ -559,6 +593,28 @@ export const JobsPage = () => {
   }, []);
 
   const onSubmit = useCallback(async () => {
+    // Ф9 §7: сначала валидация формы целиком — ошибки ложатся на поля,
+    // фокус уходит на первое, отправка не идёт (E1–E10).
+    const formErrors = validateJobForm({
+      token,
+      selection,
+      seed,
+      epochs,
+      priority,
+      timeLimitMinutes,
+      temperature,
+      maxTokens,
+      sampleLimit,
+    });
+    setErrors(formErrors);
+    const firstField = firstErrorField(formErrors);
+    if (firstField) {
+      setSubmitError(formErrors[firstField] ?? 'исправьте ошибки формы');
+      document
+        .querySelector<HTMLElement>(`[data-component-id="${FIELD_COMPONENT[firstField as keyof typeof FIELD_COMPONENT] ?? 'zala.jobs.token'}"]`)
+        ?.focus();
+      return;
+    }
     if (!token) {
       setTokenError('введите токен');
       return;
@@ -957,14 +1013,14 @@ export const JobsPage = () => {
 
   return (
     <div css={{ padding: theme.spacing.lg, display: 'flex', flexDirection: 'column', gap: theme.spacing.lg }}>
-      {/* Шапка: заголовок, статус API, токен, обновление. */}
-      <div css={{ display: 'flex', gap: theme.spacing.md, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+      {/* Шапка: заголовок, здоровье API, обновление, токен (Ф9 §5.1). */}
+      <div css={{ display: 'flex', gap: theme.spacing.md, alignItems: 'flex-start', flexWrap: 'wrap' }}>
         <div css={{ flex: '1 1 260px' }}>
           <Typography.Title level={2} css={{ marginBottom: theme.spacing.xs }}>
-            ZALABench · Планировщик
+            Планировщик
           </Typography.Title>
           <Typography.Paragraph color="secondary" css={{ marginBottom: 0 }}>
-            Очередь прогонов, постановка задач и оценка длительности. Данные — из сервиса zalabench-api.
+            Очередь прогонов, постановка задач и оценка длительности
           </Typography.Paragraph>
         </div>
 
@@ -976,35 +1032,115 @@ export const JobsPage = () => {
               воркерам. Считаем сессии, а не вызовы модели — один сэмпл в
               react-цикле делает несколько запросов, но занимает одну
               сессию. Держим ниже лимита шлюза, иначе RateLimitError. */}
-          <Tag
-            componentId="zala.jobs.live_requests"
-            color={liveRequests > 0 ? 'indigo' : undefined}
-          >
+          <Tag componentId="zala.jobs.live_requests" color={liveRequests > 0 ? 'indigo' : undefined}>
             Активных сессий: {liveRequests}
           </Tag>
           {isRefreshing && <Spinner size="small" />}
           <Button componentId="zala.jobs.refresh" onClick={() => refresh(false)} disabled={isLoading}>
             Обновить
           </Button>
+          <Button
+            componentId="zala.jobs.header.token"
+            onClick={() => setTokenOpen((open) => !open)}
+            danger={Boolean(tokenError)}
+          >
+            {token ? 'Токен задан' : 'Токен не задан'}
+          </Button>
         </div>
+      </div>
 
-        <div css={{ flex: '1 1 320px', minWidth: 240 }}>
-          <Typography.Text color="secondary">Токен сервиса (только для POST)</Typography.Text>
-          <Input
-            componentId="zala.jobs.token"
-            type="password"
-            value={token}
-            onChange={(e) => onTokenChange(e.target.value)}
-            placeholder="Bearer-токен zalabench-api"
-            validationState={tokenError ? 'error' : undefined}
-            autoComplete="off"
-          />
-          {tokenError && (
-            <Typography.Text color="error" css={{ display: 'block', marginTop: theme.spacing.xs }}>
-              {tokenError}
-            </Typography.Text>
-          )}
+      {tokenOpen && (
+        <div css={{ display: 'flex', gap: theme.spacing.sm, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+          <div css={{ flex: '1 1 320px', minWidth: 240 }}>
+            <Typography.Text color="secondary">Токен сервиса (только для POST)</Typography.Text>
+            <Input
+              componentId="zala.jobs.token"
+              type="password"
+              value={token}
+              onChange={(e) => onTokenChange(e.target.value)}
+              placeholder="Bearer-токен zalabench-api"
+              validationState={tokenError ? 'error' : undefined}
+              autoComplete="off"
+            />
+            {tokenError && (
+              <Typography.Text color="error" css={{ display: 'block', marginTop: theme.spacing.xs }}>
+                {tokenError}
+              </Typography.Text>
+            )}
+          </div>
+          <Button componentId="zala.jobs.header.token_close" onClick={() => setTokenOpen(false)}>
+            Готово
+          </Button>
         </div>
+      )}
+
+      {/* Тулбар: поиск и фильтры (Ф9 §5.2). */}
+      <div css={{ display: 'flex', gap: theme.spacing.sm, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div css={{ flex: '1 1 280px', minWidth: 200 }}>
+          <Input
+            componentId="zala.jobs.toolbar.search"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setPage(0);
+            }}
+            placeholder="Поиск по задаче или id"
+            aria-label="Поиск по очереди"
+          />
+        </div>
+        <Typography.Text color="secondary">Статус:</Typography.Text>
+        <select
+          data-component-id="zala.jobs.status_filter"
+          value={statusFilter}
+          onChange={(e) => {
+            setStatusFilter(e.target.value);
+            setPage(0);
+          }}
+          css={{ padding: '4px 8px', borderRadius: 4 }}
+        >
+          <option value="">все</option>
+          {Object.keys(STATUS_LABELS).map((status) => (
+            <option key={status} value={status}>
+              {STATUS_LABELS[status]}
+            </option>
+          ))}
+        </select>
+        <select
+          data-component-id="zala.jobs.toolbar.sort"
+          value={`${sortKey}:${sortOrder}`}
+          onChange={(e) => {
+            const [key, order] = e.target.value.split(':');
+            setSortKey(key as 'created_at' | 'status' | 'model');
+            setSortOrder(order as 'asc' | 'desc');
+            setPage(0);
+          }}
+          css={{ padding: '4px 8px', borderRadius: 4 }}
+        >
+          <option value="created_at:desc">сначала новые</option>
+          <option value="created_at:asc">сначала старые</option>
+          <option value="status:asc">по статусу</option>
+          <option value="model:asc">по модели</option>
+        </select>
+        {(searchQuery || statusFilter) && (
+          <Button
+            componentId="zala.jobs.toolbar.reset"
+            onClick={() => {
+              setSearchQuery('');
+              setStatusFilter('');
+              setPage(0);
+            }}
+          >
+            Сбросить фильтры
+          </Button>
+        )}
+        {/* Ф5 §8.3: массовая очистка — по выбранному статусу. */}
+        <Button
+          componentId="zala.jobs.clear_queue"
+          onClick={onClearQueue}
+          disabled={!hasToken || pendingJobId !== null || jobs.every((job) => job.status !== clearStatus)}
+        >
+          Очистить {STATUS_LABELS[clearStatus] ?? clearStatus}
+        </Button>
       </div>
 
       {/* E1: сервис недоступен. */}
@@ -1053,37 +1189,6 @@ export const JobsPage = () => {
             <Typography.Text color="secondary">
               {jobs.length} из {total}
             </Typography.Text>
-            {/* B-113: фильтр по статусу. Кнопка очистки ниже привязана к
-                нему — иначе она серая при пустой очереди, хотя failed
-                хоть отбавляй. */}
-            <div css={{ marginLeft: 'auto', display: 'flex', gap: theme.spacing.sm, alignItems: 'center' }}>
-              <Typography.Text color="secondary">Статус:</Typography.Text>
-              <select
-                data-component-id="zala.jobs.status_filter"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                css={{ padding: '4px 8px', borderRadius: 4 }}
-              >
-                <option value="">все</option>
-                {Object.keys(STATUS_LABELS).map((status) => (
-                  <option key={status} value={status}>
-                    {STATUS_LABELS[status]}
-                  </option>
-                ))}
-              </select>
-              {/* Ф5 §8.3: массовая очистка — по выбранному статусу. */}
-              <Button
-                componentId="zala.jobs.clear_queue"
-                onClick={onClearQueue}
-                disabled={
-                  !hasToken ||
-                  pendingJobId !== null ||
-                  jobs.every((job) => job.status !== clearStatus)
-                }
-              >
-                Очистить {STATUS_LABELS[clearStatus] ?? clearStatus}
-              </Button>
-            </div>
           </div>
 
           {isLoading ? (
@@ -1282,6 +1387,44 @@ export const JobsPage = () => {
               })}
             </Table>
           )}
+
+          {/* Ф9 §5.5: пагинация. */}
+          <div css={{ display: 'flex', gap: theme.spacing.sm, alignItems: 'center', marginTop: theme.spacing.sm }}>
+            <Typography.Text color="secondary">
+              {total === 0 ? '0' : `${page * pageSize + 1}–${Math.min((page + 1) * pageSize, total)}`} из {total}
+            </Typography.Text>
+            <div css={{ marginLeft: 'auto', display: 'flex', gap: theme.spacing.sm, alignItems: 'center' }}>
+              <select
+                data-component-id="zala.jobs.pager.size"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(0);
+                }}
+                css={{ padding: '4px 8px', borderRadius: 4 }}
+              >
+                {[25, 50, 100].map((size) => (
+                  <option key={size} value={size}>
+                    по {size}
+                  </option>
+                ))}
+              </select>
+              <Button
+                componentId="zala.jobs.pager.prev"
+                onClick={() => setPage((current) => Math.max(0, current - 1))}
+                disabled={page === 0}
+              >
+                ‹
+              </Button>
+              <Button
+                componentId="zala.jobs.pager.next"
+                onClick={() => setPage((current) => current + 1)}
+                disabled={(page + 1) * pageSize >= total}
+              >
+                ›
+              </Button>
+            </div>
+          </div>
         </div>
 
         {/* Постановка задачи. */}
@@ -1343,6 +1486,7 @@ export const JobsPage = () => {
           setAdvancedOpen={setAdvancedOpen}
           token={token}
           hasToken={hasToken}
+          errors={errors}
           estimate={estimate}
           estimateError={estimateError}
           isSubmitting={isSubmitting}
