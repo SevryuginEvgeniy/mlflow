@@ -319,6 +319,14 @@ export const JobsTable = ({
     const canRetry = inList(RETRYABLE_STATUSES, job.status);
     const canDelete = inList(DELETABLE_STATUSES, job.status);
     const created = formatDateParts(job.createdAt);
+    // Ф9: задача внутри раскрытой группы — с отступом и направляющей,
+    // иначе она читается как одиночная.
+    const nested = Boolean(job.groupId) && expandedGroups.includes(job.groupId as string);
+    const scheduledDate = job.scheduledAt ? new Date(job.scheduledAt) : null;
+    const scheduledLater = job.status === 'pending' && Boolean(scheduledDate && scheduledDate.getTime() > Date.now());
+    const scheduledTime = scheduledDate
+      ? scheduledDate.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+      : '';
     return (
       <div
         key={job.jobId}
@@ -330,7 +338,9 @@ export const JobsTable = ({
           gap: t.space.xs,
           minHeight: ROW_HEIGHT,
           padding: `0 ${t.space.sm}px`,
+          paddingLeft: nested ? t.space.lg : t.space.sm,
           borderBottom: hairline(t.color.border),
+          borderLeft: nested ? `2px solid ${t.color.border}` : '2px solid transparent',
           background: isSelected ? t.color.accentSoft : 'transparent',
           '&:hover': { background: isSelected ? t.color.accentSoft : t.color.surface2 },
         }}
@@ -412,6 +422,10 @@ export const JobsTable = ({
             <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>
               {job.queueAhead > 0 ? `ждёт воркера · ${job.queueAhead} впереди` : 'ждёт воркера'}
             </span>
+          ) : null}
+          {/* Ф9: отложенный запуск — иначе задача выглядит зависшей. */}
+          {scheduledLater ? (
+            <span css={{ fontSize: t.fontSize.caption, color: t.color.warn }}>запуск в {scheduledTime}</span>
           ) : null}
           {job.status === 'partial' ? (
             <span css={{ fontSize: t.fontSize.caption, color: t.color.warn }}>
@@ -526,7 +540,8 @@ export const JobsTable = ({
           minHeight: ROW_HEIGHT,
           padding: `0 ${t.space.sm}px`,
           borderBottom: hairline(t.color.border),
-          background: t.color.surface2,
+          borderLeft: `2px solid ${t.color.borderStrong}`,
+          background: t.color.surface,
         }}
       >
         <div role="cell" css={{ width: 20, flexShrink: 0, display: 'flex', alignItems: 'center' }}>

@@ -214,7 +214,7 @@ export const Field = ({ componentId = 'zala.jobs.ui.field', label, hint, error, 
   return (
     <div
       data-component-id={componentId}
-      css={{ display: 'flex', flexDirection: 'column', gap: t.space.xs, minWidth: 0 }}
+      css={{ display: 'flex', flexDirection: 'column', gap: t.space.xs, flex: '1 1 0', minWidth: 0 }}
     >
       <label
         htmlFor={htmlFor}
@@ -588,7 +588,7 @@ export const Inline = ({ componentId = 'zala.jobs.ui.inline', gap = 'sm', childr
   return (
     <div
       data-component-id={componentId}
-      css={{ display: 'flex', alignItems: 'center', gap: t.space[gap], minWidth: 0 }}
+      css={{ display: 'flex', alignItems: 'center', gap: t.space[gap], flexWrap: 'wrap', minWidth: 0 }}
     >
       {children}
     </div>
