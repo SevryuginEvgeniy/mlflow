@@ -249,7 +249,7 @@ export const JobComposer = ({
       data-component-id="zala.jobs.composer"
       css={{
         flex: '0 0 auto',
-        width: 'clamp(360px, 40%, 743px)',
+        width: 'clamp(260px, 24%, 520px)',
         display: 'flex',
         flexDirection: 'column',
         alignSelf: 'flex-start',

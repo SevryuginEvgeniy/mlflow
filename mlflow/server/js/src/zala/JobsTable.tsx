@@ -286,11 +286,24 @@ export const JobsTable = ({
 
   const isEmpty = jobs.length === 0 && !loading && !loadError;
 
-  const headerCell = (componentId: string, flex: number, label: ReactNode) => (
+  /**
+   * Ячейка заголовка. `minWidth` держит подписи от наезда друг на друга:
+   * без него узкие колонки схлопываются и текст налезает.
+   */
+  const headerCell = (componentId: string, flex: number, label: ReactNode, minWidth: number) => (
     <div
       role="columnheader"
       data-component-id={componentId}
-      css={{ flex, minWidth: 0, fontSize: t.fontSize.caption, fontWeight: t.fontWeight.bold, color: t.color.muted }}
+      css={{
+        flex,
+        minWidth,
+        fontSize: t.fontSize.caption,
+        fontWeight: t.fontWeight.bold,
+        color: t.color.muted,
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap',
+      }}
     >
       {label}
     </div>
@@ -314,7 +327,7 @@ export const JobsTable = ({
         css={{
           display: 'flex',
           alignItems: 'center',
-          gap: t.space.sm,
+          gap: t.space.xs,
           minHeight: ROW_HEIGHT,
           padding: `0 ${t.space.sm}px`,
           borderBottom: hairline(t.color.border),
@@ -375,7 +388,7 @@ export const JobsTable = ({
           title={rolesTitle}
           css={{
             flex: 1.5,
-            minWidth: 0,
+            minWidth: 70,
             fontSize: t.fontSize.body,
             color: t.color.text,
             overflow: 'hidden',
@@ -385,7 +398,7 @@ export const JobsTable = ({
         >
           {job.model}
         </div>
-        <div role="cell" css={{ flex: 1.2, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <div role="cell" css={{ flex: 1.2, minWidth: 84, display: 'flex', flexDirection: 'column', gap: 2 }}>
           <StatusBadge status={status} />
           {job.status === 'running' ? (
             <>
@@ -406,16 +419,16 @@ export const JobsTable = ({
             </span>
           ) : null}
         </div>
-        <div role="cell" css={{ flex: 1.4, minWidth: 0, display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
+        <div role="cell" css={{ flex: 1.4, minWidth: 76, display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
           <span css={{ fontSize: t.fontSize.body, color: t.color.text }}>{created.date}</span>
           {created.time ? (
             <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>{created.time}</span>
           ) : null}
         </div>
-        <div role="cell" css={{ flex: 1, minWidth: 0, fontSize: t.fontSize.body, color: t.color.text }}>
+        <div role="cell" css={{ flex: 1, minWidth: 60, fontSize: t.fontSize.body, color: t.color.text }}>
           {formatDuration(job.startedAt, job.finishedAt)}
         </div>
-        <div role="cell" css={{ flex: 0.7, minWidth: 0, fontSize: t.fontSize.body, color: t.color.text }}>
+        <div role="cell" css={{ flex: 0.7, minWidth: 44, fontSize: t.fontSize.body, color: t.color.text }}>
           {job.attempts}
         </div>
         <div
@@ -423,7 +436,7 @@ export const JobsTable = ({
           title={job.error ?? undefined}
           css={{
             flex: 2,
-            minWidth: 0,
+            minWidth: 56,
             fontSize: t.fontSize.caption,
             color: job.error ? t.color.danger : t.color.muted,
             overflow: 'hidden',
@@ -437,7 +450,7 @@ export const JobsTable = ({
           role="cell"
           css={{
             flex: 1.6,
-            minWidth: 0,
+            minWidth: 64,
             display: 'flex',
             justifyContent: 'flex-end',
             opacity: hasToken ? 1 : 0.55,
@@ -495,6 +508,7 @@ export const JobsTable = ({
   const renderGroupRow = (group: JobGroup) => {
     const expanded = expandedGroups.includes(group.groupId);
     const done = group.jobs.filter((job) => inList(TERMINAL_STATUSES, job.status)).length;
+    const groupComplete = done === group.jobs.length && group.jobs.length > 0;
     const groupSelected = group.jobs.every((job) => selected.has(job.jobId));
     const groupPartiallySelected = !groupSelected && group.jobs.some((job) => selected.has(job.jobId));
     const hasActive = group.jobs.some((job) => inList(CANCELLABLE_STATUSES, job.status));
@@ -512,7 +526,7 @@ export const JobsTable = ({
           minHeight: ROW_HEIGHT,
           padding: `0 ${t.space.sm}px`,
           borderBottom: hairline(t.color.border),
-          background: t.color.warnSoft,
+          background: t.color.surface2,
         }}
       >
         <div role="cell" css={{ width: 20, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
@@ -548,11 +562,17 @@ export const JobsTable = ({
           </span>
         </div>
         <div role="cell" css={{ flex: 5.8, minWidth: 0, display: 'flex', alignItems: 'center', gap: t.space.sm }}>
-          <span css={{ flexShrink: 0, fontSize: t.fontSize.caption, color: t.color.warn }}>
+          <span
+            css={{
+              flexShrink: 0,
+              fontSize: t.fontSize.caption,
+              color: groupComplete ? t.color.ok : t.color.muted,
+            }}
+          >
             {done} из {group.jobs.length} готово
           </span>
           <div css={{ flex: 1, minWidth: 40 }}>
-            <ProgressBar value={done} max={group.jobs.length} tone="warn" />
+            <ProgressBar value={done} max={group.jobs.length} tone={groupComplete ? 'ok' : 'accent'} />
           </div>
         </div>
         <div role="cell" css={{ flex: 2, minWidth: 0 }} />
@@ -721,8 +741,10 @@ export const JobsTable = ({
         css={{
           display: 'flex',
           flexDirection: 'column',
-          maxHeight: 'min(62vh, 640px)',
-          overflow: 'auto',
+          // Ф9 §5.3: таблица растёт по содержимому, скроллит страница —
+          // внутренняя прокрутка обрезала список и прятала строки.
+          minHeight: 240,
+          overflowX: 'auto',
           border: hairline(t.color.border),
           borderRadius: t.radius,
           background: t.color.surface,
@@ -736,9 +758,9 @@ export const JobsTable = ({
             zIndex: 1,
             display: 'flex',
             alignItems: 'center',
-            gap: t.space.sm,
+            gap: t.space.xs,
             minHeight: 36,
-            padding: `0 ${t.space.sm}px`,
+              padding: `0 ${t.space.sm}px`,
             background: t.color.surface2,
             borderBottom: hairline(t.color.border),
           }}
@@ -753,14 +775,14 @@ export const JobsTable = ({
               dangerouslySetAntdProps={{ indeterminate: someSelected && !allSelected }}
             />
           </div>
-          {headerCell('zala.jobs.task_header', 3, 'Задача')}
-          {headerCell('zala.jobs.model_header', 1.5, 'Модель')}
-          {headerCell('zala.jobs.status_header', 1.2, 'Статус')}
-          {headerCell('zala.jobs.created_header', 1.4, 'Создан')}
-          {headerCell('zala.jobs.duration_header', 1, 'Длительность')}
-          {headerCell('zala.jobs.attempts_header', 0.7, 'Попытки')}
-          {headerCell('zala.jobs.error_header', 2, 'Ошибка')}
-          {headerCell('zala.jobs.actions_header', 1.6, 'Действия')}
+          {headerCell('zala.jobs.task_header', 3, 'Задача', 108)}
+          {headerCell('zala.jobs.model_header', 1.5, 'Модель', 70)}
+          {headerCell('zala.jobs.status_header', 1.2, 'Статус', 84)}
+          {headerCell('zala.jobs.created_header', 1.4, 'Создан', 76)}
+          {headerCell('zala.jobs.duration_header', 1, 'Длительность', 60)}
+          {headerCell('zala.jobs.attempts_header', 0.7, 'Попытки', 44)}
+          {headerCell('zala.jobs.error_header', 2, 'Ошибка', 56)}
+          {headerCell('zala.jobs.actions_header', 1.6, 'Действия', 64)}
           {loading ? (
             <span css={{ fontSize: t.fontSize.caption, color: t.color.muted, flexShrink: 0 }}>Обновляем…</span>
           ) : null}
