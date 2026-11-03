@@ -6,29 +6,17 @@
  * не из MLflow REST (см. docs/UI-FORK.md).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Alert,
-  Button,
-  Empty,
-  Input,
-  Spinner,
-  Table,
-  TableCell,
-  TableHeader,
-  TableRow,
-  Tag,
-  Typography,
-  useDesignSystemTheme,
-} from '@databricks/design-system';
+import { Alert, Button, Input, Spinner, Tag, Typography, useDesignSystemTheme } from '@databricks/design-system';
 
 import { JobComposer, NEW_EXPERIMENT_VALUE } from './JobComposer';
+import { JobsTable } from './JobsTable';
 import type { ZalaDatasetSummary } from './datasetsApi';
 import { listDatasets } from './datasetsApi';
 import { LONGCTX_DEFAULTS, buildLongctxKnobs, isLongctxSelected } from './longctxKnobs';
 import { firstErrorField, validateJobForm } from './jobComposer/validation';
 import type { ValidationErrors } from './jobComposer/validation';
 import type { ZalaEstimate, ZalaJob } from './jobsApi';
-import { judgeKindsLabel } from './jobsApi';
+import { bulkJobs, cancelGroup, judgeKindsLabel } from './jobsApi';
 import {
   ZalaApiError,
   apiHealth,
@@ -377,6 +365,9 @@ export const JobsPage = () => {
   const [submitError, setSubmitError] = useState<string | null>(null);
   // Ф9 §7: ошибки валидации по полям — считаются перед отправкой.
   const [errors, setErrors] = useState<ValidationErrors>({});
+  // Ф9 §5.4: выделение строк таблицы и раскрытые группы.
+  const [selectedJobs, setSelectedJobs] = useState<string[]>([]);
+  const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
   const [submitNotice, setSubmitNotice] = useState<string | null>(null);
 
   // Оценка длительности.
@@ -994,6 +985,69 @@ export const JobsPage = () => {
     [token, refresh, handleActionError],
   );
 
+  /** Ф9 §5.4: отметка строки таблицы. */
+  const onToggleJob = useCallback((jobId: string, checked: boolean) => {
+    setSelectedJobs((prev) => (checked ? [...prev, jobId] : prev.filter((id) => id !== jobId)));
+  }, []);
+
+  /** Ф9 §5.3: свернуть/развернуть составной прогон. */
+  const onToggleGroup = useCallback((groupId: string) => {
+    setExpandedGroups((prev) =>
+      prev.includes(groupId) ? prev.filter((id) => id !== groupId) : [...prev, groupId],
+    );
+  }, []);
+
+  const onSelectAll = useCallback(
+    (checked: boolean) => {
+      setSelectedJobs(checked ? jobs.map((job) => job.jobId) : []);
+    },
+    [jobs],
+  );
+
+  /** Ф9 §5.4: массовое действие по выделению (контракт `POST /jobs/bulk`). */
+  const onBulk = useCallback(
+    async (action: 'cancel' | 'retry' | 'delete') => {
+      if (selectedJobs.length === 0) {
+        return;
+      }
+      try {
+        const result = await bulkJobs(action, selectedJobs, token);
+        setSelectedJobs(result.failed.map((item) => item.id));
+        if (result.failed.length > 0) {
+          setActionError(
+            `${result.failed.length} из ${selectedJobs.length} не выполнено: ${result.failed[0].error}`,
+          );
+        }
+        await refresh(false);
+      } catch (e: unknown) {
+        setActionError(errorText(e));
+      }
+    },
+    [selectedJobs, token, refresh],
+  );
+
+  /** Ф9 §5.3: отмена всей группы (контракт `POST /groups/{id}/cancel`). */
+  const onCancelGroup = useCallback(
+    async (groupId: string) => {
+      try {
+        const result = await cancelGroup(groupId, token);
+        if (result.failed.length > 0) {
+          setActionError(`Отменено ${result.done.length}, не вышло ${result.failed.length}: ${result.failed[0].error}`);
+        }
+        await refresh(false);
+      } catch (e: unknown) {
+        setActionError(errorText(e));
+      }
+    },
+    [token, refresh],
+  );
+
+  /** Открыть прогон в MLflow: ищем по тегу `zala.job_id`. */
+  const onOpenRun = useCallback((jobId: string) => {
+    const filter = `tags.\`zala.job_id\` = '${jobId}'`;
+    window.open(`#/experiments?searchFilter=${encodeURIComponent(filter)}`, '_blank');
+  }, []);
+
   /** E1: сервис недоступен (сетевая ошибка) — отдельный Alert с повтором. */
   const isServiceDown = Boolean(loadError?.offline) || (healthStatus === 'down' && Boolean(healthError));
   const hasToken = token.trim().length > 0;
@@ -1167,18 +1221,6 @@ export const JobsPage = () => {
         />
       )}
 
-      {/* E4: ошибка действия (409 и прочие). */}
-      {actionError && (
-        <Alert
-          componentId="zala.jobs.action_error"
-          type="error"
-          message="Действие не выполнено"
-          description={actionError}
-          closable
-          onClose={() => setActionError(null)}
-        />
-      )}
-
       <div css={{ display: 'flex', gap: theme.spacing.lg, alignItems: 'flex-start', flexWrap: 'wrap' }}>
         {/* Очередь. */}
         <div css={{ flex: '1 1 640px', minWidth: 0 }}>
@@ -1191,202 +1233,42 @@ export const JobsPage = () => {
             </Typography.Text>
           </div>
 
-          {isLoading ? (
-            /* E5: долгая загрузка — Spinner, остальной UI не блокируется. */
-            <div css={{ display: 'flex', gap: theme.spacing.sm, padding: theme.spacing.lg, alignItems: 'center' }}>
-              <Spinner size="small" />
-              <Typography.Text color="secondary">Загрузка очереди…</Typography.Text>
-            </div>
-          ) : jobs.length === 0 ? (
-            /* E3: пустая очередь. */
-            <Empty
-              title="Очередь пуста"
-              description="Поставьте задачу в форме справа — она появится здесь."
-            />
-          ) : (
-            <Table
-              scrollable
-              noMinHeight
-              css={{
-                border: `1px solid ${theme.colors.border}`,
-                borderRadius: theme.general.borderRadiusBase,
-                overflow: 'hidden',
-              }}
-            >
-              <TableRow isHeader>
-                <TableHeader componentId="zala.jobs.id_header" css={{ flex: 1.6 }}>
-                  Job
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.task_header" css={{ flex: 1.5 }}>
-                  Task
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.model_header" css={{ flex: 1.5 }}>
-                  Модель
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.experiment_header" css={{ flex: 1.2 }}>
-                  Эксперимент
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.status_header" css={{ flex: 1 }}>
-                  Статус
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.scheduled_header" css={{ flex: 1.6 }}>
-                  Отложенный запуск
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.created_header" css={{ flex: 1.6 }}>
-                  Создан
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.started_header" css={{ flex: 1.6 }}>
-                  Начат
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.duration_header" css={{ flex: 1 }}>
-                  Длительность
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.attempts_header" css={{ flex: 0.8 }}>
-                  Попытки
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.priority_header" css={{ flex: 0.8 }}>
-                  Приоритет
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.time_limit_header" css={{ flex: 0.9 }}>
-                  Лимит
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.progress_header" css={{ flex: 1.6 }}>
-                  Прогресс
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.error_header" css={{ flex: 2 }}>
-                  Ошибка
-                </TableHeader>
-                <TableHeader componentId="zala.jobs.actions_header" css={{ flex: 1.6 }}>
-                  Действия
-                </TableHeader>
-              </TableRow>
-              {jobs.map((job) => {
-                const isPending = pendingJobId === job.jobId;
-                const roleEntries = Object.entries(job.modelRoles || {});
-                // Тикет #23 (B-52): роли моделей — в подсказке к ячейке
-                // «Модель», по строке на роль. Нет ролей — нет подсказки.
-                const rolesTitle =
-                  roleEntries.length > 0
-                    ? roleEntries.map(([role, roleModel]) => `${role}: ${roleModel}`).join('\n')
-                    : undefined;
-                const datasetLabel = jobDatasetLabel(job);
-                return (
-                  <TableRow key={job.jobId}>
-                    <TableCell css={{ flex: 1.6 }}>
-                      <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.xs }}>
-                        {/* Тикет #23 (B-52): без стрелки раскрытия; полное имя
-                            job — в подсказке, первые 8 символов видны всегда. */}
-                        <code title={job.jobId}>{job.jobId.slice(0, 8)}</code>
-                        {/* Ф5.2: бейдж «группа» у задач составного прогона. */}
-                        {job.groupId && (
-                          <Tag componentId="zala.jobs.group_badge" color="indigo" title={job.groupId}>
-                            группа {job.groupId.slice(0, 8)}
-                          </Tag>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell css={{ flex: 1.5 }}>
-                      <div css={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                        <span>{job.taskName}</span>
-                        {/* B-50: у судейского job'а нет датасета — показываем
-                            «judge_job», а не дефолт «Various eval». */}
-                        <Typography.Text color="secondary" css={{ fontSize: 12 }}>
-                          {datasetLabel}
-                        </Typography.Text>
-                        {/* Что оценивает судья: ответ или хронология. */}
-                        {job.judgeKinds.length > 0 && (
-                          <Tag
-                            componentId="zala.jobs.judge_kinds"
-                            color={job.judgeKinds.includes('trajectory') ? 'lemon' : 'indigo'}
-                          >
-                            {judgeKindsLabel(job.judgeKinds)}
-                          </Tag>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell css={{ flex: 1.5 }} title={rolesTitle}>
-                      {job.model}
-                    </TableCell>
-                    <TableCell css={{ flex: 1.2 }}>{job.experiment}</TableCell>
-                    <TableCell css={{ flex: 1 }}>
-                      <StatusBadge status={job.status} />
-                    </TableCell>
-                    <TableCell css={{ flex: 1.6 }}>
-                      <DateTimeCell value={job.scheduledAt} />
-                    </TableCell>
-                    <TableCell css={{ flex: 1.6 }}>
-                      <DateTimeCell value={job.createdAt} />
-                    </TableCell>
-                    <TableCell css={{ flex: 1.6 }}>
-                      <DateTimeCell value={job.startedAt} />
-                    </TableCell>
-                    <TableCell css={{ flex: 1 }}>{formatDuration(job.startedAt, job.finishedAt)}</TableCell>
-                    <TableCell css={{ flex: 0.8 }}>{job.attempts}</TableCell>
-                    <TableCell css={{ flex: 0.8 }}>{job.priority}</TableCell>
-                    <TableCell css={{ flex: 0.9 }}>
-                      {job.timeLimitS != null ? `${Math.round(job.timeLimitS / 60)} мин` : '—'}
-                    </TableCell>
-                    <TableCell css={{ flex: 1.6 }}>
-                      {/* B-39: время здесь дублировало колонку «Длительность». */}
-                      {job.status === 'running'
-                        ? `${job.progressDone}/${job.progressTotal ?? '?'}`
-                        : job.status === 'partial'
-                          ? job.progressTotal != null
-                            ? `${job.progressDone} из ${job.progressTotal} сэмплов, прервано`
-                            : 'прервано'
-                          : job.status === 'pending' && job.taskName === 'judge'
-                            ? // Ф5.8d S2 (#20): судья ждёт кластер — видно,
-                              // сколько задач впереди, а не «оценки нет».
-                              job.queueAhead > 0
-                              ? `кластер-судья занят · ${job.queueAhead} ${pluralTasks(job.queueAhead)} впереди`
-                              : 'кластер-судья свободен · ждёт воркера'
-                            : '—'}
-                    </TableCell>
-                    <TableCell css={{ flex: 2 }}>
-                      {job.error ? (
-                        <Typography.Text color="error">{job.error}</Typography.Text>
-                      ) : (
-                        '—'
-                      )}
-                    </TableCell>
-                    <TableCell css={{ flex: 1.6 }}>
-                      <div css={{ display: 'flex', gap: theme.spacing.xs, flexWrap: 'wrap' }}>
-                        {/* Ф5 §8.3: отмена доступна и для running (кооперативно). */}
-                        {(job.status === 'pending' || job.status === 'running') && (
-                          <Button
-                            componentId="zala.jobs.cancel"
-                            onClick={() => onCancel(job.jobId)}
-                            disabled={!hasToken || isPending}
-                          >
-                            {isPending ? 'Отмена…' : 'Отменить'}
-                          </Button>
-                        )}
-                        {['failed', 'cancelled'].includes(job.status) && (
-                          <Button
-                            componentId="zala.jobs.retry"
-                            onClick={() => onRetry(job.jobId)}
-                            disabled={!hasToken || isPending}
-                          >
-                            {isPending ? 'Повтор…' : 'Повторить'}
-                          </Button>
-                        )}
-                        {/* Ф5 §8.3: удаление строки (run и лог остаются). */}
-                        {DELETABLE_STATUSES.includes(job.status) && (
-                          <Button
-                            componentId="zala.jobs.delete"
-                            onClick={() => onDelete(job.jobId)}
-                            disabled={!hasToken || isPending}
-                          >
-                            {isPending ? 'Удаление…' : 'Удалить'}
-                          </Button>
-                        )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </Table>
-          )}
+          <JobsTable
+            jobs={jobs}
+            total={total}
+            page={page}
+            pageSize={pageSize}
+            selection={selectedJobs}
+            expandedGroups={expandedGroups}
+            loading={isLoading}
+            loadError={loadError?.message ?? null}
+            offline={Boolean(loadError?.offline)}
+            hasToken={hasToken}
+            onToggle={onToggleJob}
+            onToggleGroup={onToggleGroup}
+            onSelectAll={onSelectAll}
+            onPage={setPage}
+            onSize={(size) => {
+              setPageSize(size);
+              setPage(0);
+            }}
+            onCancel={onCancel}
+            onRetry={onRetry}
+            onDelete={onDelete}
+            onBulk={onBulk}
+            onCancelGroup={onCancelGroup}
+            onRefresh={() => refresh(false)}
+            onOpenRun={onOpenRun}
+            filtersActive={Boolean(searchQuery || statusFilter)}
+            onResetFilters={() => {
+              setSearchQuery('');
+              setStatusFilter('');
+              setPage(0);
+            }}
+            actionError={actionError}
+            onDismissActionError={() => setActionError(null)}
+            onRequestToken={() => setTokenOpen(true)}
+          />
 
           {/* Ф9 §5.5: пагинация. */}
           <div css={{ display: 'flex', gap: theme.spacing.sm, alignItems: 'center', marginTop: theme.spacing.sm }}>

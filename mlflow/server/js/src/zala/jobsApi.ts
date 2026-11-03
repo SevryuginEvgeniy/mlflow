@@ -308,6 +308,28 @@ export const listJobs = async (opts?: {
   return { jobs: (payload.jobs ?? []).map(toZalaJob), total: payload.total ?? 0 };
 };
 
+/** Ответ массового действия (Ф9 §6.2): что сделано и что не вышло. */
+export interface ZalaBulkResult {
+  done: string[];
+  failed: Array<{ id: string; error: string }>;
+}
+
+/**
+ * Массовое действие над очередью (Ф9 §6.2, `POST /jobs/bulk`).
+ *
+ * Ошибка по одному id не отменяет остальные — она приходит в `failed`.
+ */
+export const bulkJobs = async (
+  action: 'cancel' | 'retry' | 'delete',
+  ids: string[],
+  token: string,
+): Promise<ZalaBulkResult> =>
+  request<ZalaBulkResult>('/jobs/bulk', { method: 'POST', body: JSON.stringify({ action, ids }) }, token);
+
+/** Отменить все pending/running задачи составного прогона (Ф9 §6.3). */
+export const cancelGroup = async (groupId: string, token: string): Promise<ZalaBulkResult> =>
+  request<ZalaBulkResult>(`/groups/${encodeURIComponent(groupId)}/cancel`, { method: 'POST' }, token);
+
 /**
  * `datetime-local` -> ISO UTC с явной зоной.
  *
