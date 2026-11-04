@@ -20,6 +20,7 @@ import {
   groupMetricsBySection,
   isMetricVisible,
   mergeMetrics,
+  metricBar,
   metricCiText,
   metricValueText,
   metricsFromReport,
@@ -501,5 +502,35 @@ describe('RunInspector — разрезы (D10)', () => {
     await waitFor(() =>
       expect(metricRowTexts().some((text) => text.includes('exact_match.task_type.factuality'))).toBe(true),
     );
+  });
+});
+
+describe('metricBar: полоса только для ограниченных метрик', () => {
+  const metric = (name: string, value: number | null, ciLower: number | null = null, ciUpper: number | null = null): RunMetric => ({
+    name,
+    value,
+    ciLower,
+    ciUpper,
+    n: 10,
+    status: 'ok',
+  });
+
+  it('доля 0..1: 0.44 даёт 44 %, а не полную полосу', () => {
+    expect(metricBar(metric('inspect.accuracy', 0.44))).toEqual({ fill: 44, ciStart: null, ciEnd: null });
+    expect(metricBar(metric('scorer_accuracy', 0.44, 0.3, 0.58))).toEqual({ fill: 44, ciStart: 30, ciEnd: 58 });
+  });
+
+  it('оценка судьи 0..10 масштабируется десяткой', () => {
+    expect(metricBar(metric('judge_score', 7))).toEqual({ fill: 70, ciStart: null, ciEnd: null });
+  });
+
+  it('метрика без границы полосы не имеет', () => {
+    expect(metricBar(metric('tokens_total', 59682))).toBeNull();
+    expect(metricBar(metric('latency_p95', 39.64))).toBeNull();
+    expect(metricBar(metric('cost_per_solved_task', 69.6))).toBeNull();
+  });
+
+  it('разрез наследует границу базовой метрики', () => {
+    expect(metricBar(metric('exact_match.task_type.factuality', 0.5))).toEqual({ fill: 50, ciStart: null, ciEnd: null });
   });
 });
