@@ -18,6 +18,7 @@ import {
   RunInspector,
   groupMetricsBySection,
   isMetricVisible,
+  mergeMetrics,
   metricValueText,
   metricsFromReport,
   sectionOfMetric,
@@ -157,15 +158,53 @@ describe('RunInspector — раскладка секций', () => {
     expect(grouped.map((entry) => entry.section)).toEqual(['Качество ответа', 'Судья']);
   });
 
-  it('D11: bucket-метрики не попадают в секции', () => {
+  it('E25: inspect.* — секция «Inspect», per-sample шум скрыт', () => {
     const parsed = metricsFromReport({
       metrics: [
-        { name: 'zala.perf.latency_p50', value: 1.2, status: 'ok' },
-        { name: 'zala.perf.latency_p50_bucket_0_50k', value: 1.2, status: 'ok' },
+        { name: 'inspect.accuracy', value: 0.72, status: 'ok' },
+        { name: 'inspect.tokens.total_tokens', value: 1234, status: 'ok' },
+        { name: 'inspect.sample.3f2a9c1e-0000-4000-8000-000000000000.score', value: 1, status: 'ok' },
       ],
     });
-    expect(parsed.map((entry) => entry.name)).toEqual(['latency_p50']);
-    expect(groupMetricsBySection(parsed)[0]?.metrics.map((entry) => entry.name)).toEqual(['latency_p50']);
+    expect(parsed.map((entry) => entry.name)).toEqual(['inspect.accuracy', 'inspect.tokens.total_tokens']);
+    expect(groupMetricsBySection(parsed).map((entry) => entry.section)).toEqual(['Inspect']);
+  });
+
+  it('E25: сырой ран определяет наличие, artifact обогащает value/CI/n/status', () => {
+    const raw = [
+      metric({ name: 'inspect.accuracy', value: 0.7, ciLower: null, ciUpper: null, n: null, status: 'ok' }),
+      metric({ name: 'exact_match', value: 0.5, ciLower: null, ciUpper: null, n: null, status: 'ok' }),
+    ];
+    const artifact = [
+      metric({ name: 'exact_match', value: 0.6, ciLower: 0.5, ciUpper: 0.7, n: 40, status: 'ok' }),
+      metric({ name: 'judge_score', value: 7.5, ciLower: 7, ciUpper: 8, n: 12, status: 'ok' }),
+    ];
+    const merged = mergeMetrics(raw, artifact);
+    expect(merged.map((entry) => entry.name)).toEqual(['inspect.accuracy', 'exact_match', 'judge_score']);
+    expect(merged[1]).toEqual({
+      name: 'exact_match',
+      value: 0.6,
+      ciLower: 0.5,
+      ciUpper: 0.7,
+      n: 40,
+      status: 'ok',
+    });
+    expect(merged[0].value).toBe(0.7);
+  });
+
+  it('E26: разрезы — отдельные строки сразу за базовой метрикой', () => {
+    const parsed = metricsFromReport({
+      metrics: [
+        { name: 'zala.metric.exact_match', value: 0.6, status: 'ok' },
+        { name: 'zala.metric.exact_match.task_type.factuality', value: 0.4, status: 'ok' },
+        { name: 'zala.perf.latency_p50', value: 1.2, status: 'ok' },
+        { name: 'zala.perf.latency_p50_bucket_0_50k', value: 1.4, status: 'ok' },
+      ],
+    });
+    const grouped = groupMetricsBySection(parsed);
+    expect(grouped.map((entry) => entry.section)).toEqual(['Качество ответа', 'Производительность']);
+    expect(grouped[0]?.metrics.map((entry) => entry.name)).toEqual(['exact_match', 'exact_match.task_type.factuality']);
+    expect(grouped[1]?.metrics.map((entry) => entry.name)).toEqual(['latency_p50', 'latency_p50_bucket_0_50k']);
   });
 });
 
@@ -239,6 +278,31 @@ describe('RunInspector — состояния экрана', () => {
     renderInspector({ loadMetrics: async () => [metric({ name: 'exact_match' })] });
     expect(await screen.findByText('Качество ответа')).toBeTruthy();
     expect(sectionTitles()).toEqual(['Качество ответа']);
+  });
+
+  it('E25: секция «Inspect» видна в инспекторе', async () => {
+    renderInspector({
+      loadMetrics: async () => [
+        metric({ name: 'inspect.accuracy', value: 0.72, ciLower: null, ciUpper: null, n: null }),
+        metric({ name: 'inspect.tokens.total_tokens', value: 1234, ciLower: null, ciUpper: null, n: null }),
+      ],
+    });
+    expect(await screen.findByText('Inspect')).toBeTruthy();
+    expect(sectionTitles()).toEqual(['Inspect']);
+  });
+
+  it('E26: разрезы видны отдельными строками в своих секциях', async () => {
+    renderInspector({
+      loadMetrics: async () => [
+        metric({ name: 'exact_match' }),
+        metric({ name: 'exact_match.task_type.factuality', value: 0.4 }),
+        metric({ name: 'latency_p50_bucket_0_50k', value: 1.4 }),
+      ],
+    });
+    // Разрез виден и в вердикт-полосе, и строкой секции — обе поверхности.
+    expect((await screen.findAllByText('exact_match.task_type.factuality')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('latency_p50_bucket_0_50k').length).toBeGreaterThan(0);
+    expect(sectionTitles()).toEqual(['Качество ответа', 'Производительность']);
   });
 
   it('E9: идущий прогон — метрики предварительные и действие «Открыть прогресс»', async () => {

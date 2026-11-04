@@ -11,9 +11,10 @@
  * клиенте — источник истины там, здесь только отображение.
  *
  * Данные:
- * - метрики — artifact `metrics.json` через `fetchMetricsJson` (`api.ts`):
- *   `GET /runs/{id}` отдаёт `RunRow` без метрик (§3.2), а `metrics.json`
- *   несёт `value`/`ci`/`n`/`status` — ровно то, что нужно вердикт-полосе;
+ * - метрики — все метрики рана из MLflow `runs/get` (`zala.metric.*`,
+ *   `zala.judge.*`, `zala.perf.*`, `inspect.*` и разрезы); artifact
+ *   `metrics.json` через `fetchMetricsJson` (`api.ts`) обогащает их
+ *   `value`/`ci`/`n`/`status` (§3.6, ревизия 2026-11-04);
  * - сэмплы — `GET /runs/{run_id}/samples` через `getRunSamples` (`jobsApi.ts`);
  * - переименование — `PATCH /runs/{run_id}` через `renameRun` (`jobsApi.ts`),
  *   логика повторяет `ZalaPage.tsx:1790-1900` (Enter — сохранить, Esc — отмена).
@@ -40,7 +41,6 @@ import { getGroup, getRunSamples, renameRun } from '../jobsApi';
 import type { ZalaGroup, ZalaRunSample } from '../jobsApi';
 import type { RunRowData } from './runsApi';
 import { toCompareRun } from './compare';
-import { isBucketMetric } from './compare';
 import type { CompareMetric } from './compare';
 
 /**
@@ -81,8 +81,12 @@ export const METRIC_SECTIONS: ReadonlyArray<{ name: string; patterns: readonly s
     patterns: ['tool_call_accuracy', 'steps_median', 'steps_p95', 'redundant_calls'],
   },
   { name: 'Задача', patterns: ['task_completion_rate', 'solved*'] },
-  { name: 'Производительность', patterns: ['latency_*', 'tokens_*', 'retry_rate', 'queue_wait_s'] },
+  {
+    name: 'Производительность',
+    patterns: ['latency_*', 'tokens_*', 'retry_rate', 'queue_wait_s', 'calls_total', 'tokens_per_sec'],
+  },
   { name: 'Стоимость', patterns: ['cost_per_solved_task', 'chain_cost'] },
+  { name: 'Inspect', patterns: ['inspect.*'] },
   { name: OTHER_SECTION, patterns: [] },
 ];
 
@@ -112,7 +116,20 @@ const METRIC_PREFIX = 'zala.metric.';
 /** Префикс метрик производительности (`runner/perf.py`). */
 const PERF_PREFIX = 'zala.perf.';
 
-/** Снимает префикс `zala.metric.` / `zala.perf.`; не-строка и пустое дают `''`. */
+/** Per-sample шум Inspect (`inspect.sample.<uuid>.*`) — не агрегат прогона. */
+const INSPECT_SAMPLE_PREFIX = 'inspect.sample.';
+
+/** Маркер разреза по каналам: разрез — отдельная строка своей секции. */
+const TASK_TYPE_MARKER = '.task_type.';
+
+/** Маркер bucket-разреза `zala.perf.*` — разрез по размеру контекста. */
+const BUCKET_MARKER = '_bucket_';
+
+/**
+ * Снимает префикс `zala.metric.` / `zala.perf.`; не-строка и пустое дают `''`.
+ *
+ * `inspect.` не срезается: это имя метрики Inspect как есть (§3.1).
+ */
 export const stripMetricPrefix = (metricName: string): string => {
   if (typeof metricName !== 'string') {
     return '';
@@ -127,13 +144,20 @@ export const stripMetricPrefix = (metricName: string): string => {
   return name;
 };
 
+/** Базовое имя: срез разреза `.task_type.<channel>` / `_bucket_*` (§3.1). */
+export const baseMetricName = (metricName: string): string => {
+  const name = stripMetricPrefix(metricName);
+  const cuts = [name.indexOf(TASK_TYPE_MARKER), name.indexOf(BUCKET_MARKER)].filter((index) => index >= 0);
+  return cuts.length === 0 ? name : name.slice(0, Math.min(...cuts));
+};
+
 /** Шаблон секции: `*` — хвост-подстановка (как `_matches` в `sections.py`). */
 const matchesPattern = (name: string, pattern: string): boolean =>
   pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern;
 
 /** Имя секции для метрики; незнакомая — «Прочее» (§3.1). */
 export const sectionOfMetric = (metricName: string): string => {
-  const name = stripMetricPrefix(metricName);
+  const name = baseMetricName(metricName);
   for (const section of METRIC_SECTIONS) {
     if (section.patterns.some((pattern) => matchesPattern(name, pattern))) {
       return section.name;
@@ -152,19 +176,22 @@ export interface MetricSection {
  * Раскладывает фактические метрики по секциям §3.1.
  *
  * Пустые секции в результат не попадают; внутри секции — порядок реестра,
- * метрики вне реестра идут после них в порядке появления. Дубликаты имён
- * схлопываются (первое вхождение).
+ * метрики вне реестра идут после них в порядке появления. Разрезы
+ * `.task_type.<channel>` / `_bucket_*` — отдельные строки и стоят сразу за
+ * своей базовой метрикой. Дубликаты имён схлопываются (первое вхождение).
  */
 export const groupMetricsBySection = (metrics: readonly RunMetric[]): MetricSection[] => {
   const registryIndex = new Map<string, number>(REGISTRY_ORDER.map((name, index) => [name, index]));
   const buckets = new Map<string, RunMetric[]>();
   const seen = new Set<string>();
+  const appearance = new Map<string, number>();
   metrics.forEach((metric) => {
     const name = stripMetricPrefix(metric.name);
-    if (!name || seen.has(name) || isBucketMetric(name)) {
+    if (!name || seen.has(name)) {
       return;
     }
     seen.add(name);
+    appearance.set(name, appearance.size);
     const section = sectionOfMetric(name);
     const bucket = buckets.get(section);
     if (bucket) {
@@ -174,19 +201,32 @@ export const groupMetricsBySection = (metrics: readonly RunMetric[]): MetricSect
     }
   });
 
+  // Реестровый индекс базового имени: разрез наследует место своей метрики.
+  const rank = (name: string): number => registryIndex.get(baseMetricName(name)) ?? REGISTRY_ORDER.length;
   const grouped: MetricSection[] = [];
   METRIC_SECTIONS.forEach(({ name: section }) => {
     const members = buckets.get(section);
     if (!members || members.length === 0) {
       return;
     }
-    // Стабильная сортировка: реестровые — по индексу, остальные (индекс =
-    // длина реестра) сохраняют порядок появления.
-    members.sort(
-      (left, right) =>
-        (registryIndex.get(left.name) ?? REGISTRY_ORDER.length) -
-        (registryIndex.get(right.name) ?? REGISTRY_ORDER.length),
-    );
+    members.sort((left, right) => {
+      const byRank = rank(left.name) - rank(right.name);
+      if (byRank !== 0) {
+        return byRank;
+      }
+      const leftBase = baseMetricName(left.name);
+      const rightBase = baseMetricName(right.name);
+      if (leftBase !== rightBase) {
+        return (appearance.get(leftBase) ?? 0) - (appearance.get(rightBase) ?? 0);
+      }
+      // Одна базовая метрика: сначала она сама, затем её разрезы.
+      const leftBreakdown = left.name === leftBase ? 0 : 1;
+      const rightBreakdown = right.name === rightBase ? 0 : 1;
+      if (leftBreakdown !== rightBreakdown) {
+        return leftBreakdown - rightBreakdown;
+      }
+      return (appearance.get(left.name) ?? 0) - (appearance.get(right.name) ?? 0);
+    });
     grouped.push({ section, metrics: members });
   });
   return grouped;
@@ -270,8 +310,9 @@ export const verdictMetrics = (metrics: readonly RunMetric[], limit = 3): RunMet
  * Метрики из artifact `metrics.json`.
  *
  * `metrics` — агрегат реестра, `judge.metrics` — судейские агрегаты
- * (`judge/publish.py:750-766`). `by_channel` не берём: это та же метрика в
- * разрезе каналов, а не отдельная строка экрана.
+ * (`judge/publish.py:750-766`). Вложенный `by_channel` не разбираем: разрезы
+ * приходят плоскими ключами сырого рана (`<name>.task_type.<channel>`) и
+ * попадают на экран оттуда (§3.1).
  */
 export const metricsFromReport = (report: unknown): RunMetric[] => {
   const payload = (report ?? {}) as Record<string, unknown>;
@@ -290,7 +331,7 @@ export const metricsFromReport = (report: unknown): RunMetric[] => {
     }
     const raw = entry as Record<string, unknown>;
     const name = stripMetricPrefix(typeof raw['name'] === 'string' ? raw['name'] : '');
-    if (!name || isBucketMetric(name)) {
+    if (!name || name.startsWith(INSPECT_SAMPLE_PREFIX)) {
       return;
     }
     const ci = Array.isArray(raw['ci']) ? (raw['ci'] as unknown[]) : [];
@@ -348,10 +389,10 @@ const toRunMetric = (metric: CompareMetric): RunMetric => ({
 /**
  * Метрики производительности из MLflow `runs/get`.
  *
- * `metrics.json` пишет только реестр (`metrics/report.py`), а `zala.perf.*`
- * публикуется отдельно (`runner/perf.py`) — без этого запроса секция
- * «Производительность» не появляется ни в инспекторе, ни в вердикте (D5).
- * Ошибка сети не роняет инспектор: artifact остаётся источником истины.
+ * `metrics.json` пишет только реестр (`metrics/report.py`), а `zala.perf.*`,
+ * `inspect.*` и разрезы публикуются отдельно — без этого запроса их нет ни
+ * в инспекторе, ни в вердикте (D5, §3.6). Ошибка сети не роняет инспектор:
+ * тогда единственным источником остаётся artifact.
  */
 const loadRawRunMetrics = async (runId: string): Promise<RunMetric[]> => {
   try {
@@ -378,15 +419,38 @@ const loadRawRunMetrics = async (runId: string): Promise<RunMetric[]> => {
 };
 
 /**
- * Загрузчик метрик по умолчанию: artifact `metrics.json` + `zala.perf.*`
- * из MLflow. Artifact — первичный источник (value/CI/n/status), raw
- * добавляет только те имена, которых в нём нет.
+ * Слияние сырого рана с artifact (§3.6, ревизия 2026-11-04).
+ *
+ * Наличие метрики определяет сырой ран (`runs/get`): в нём есть `inspect.*`,
+ * разрезы и `zala.perf.*`, которых в `metrics.json` нет. Artifact обогащает
+ * value/CI/n/status. Если `runs/get` недоступен, artifact остаётся
+ * единственным источником; метрики, которых нет в ране, но есть в artifact,
+ * добавляются в конце — иначе судейские агрегаты пропали бы при сбое сети.
  */
+export const mergeMetrics = (raw: readonly RunMetric[], artifact: readonly RunMetric[]): RunMetric[] => {
+  const artifactByName = new Map(artifact.map((metric) => [metric.name, metric]));
+  const merged = raw.map((metric) => {
+    const rich = artifactByName.get(metric.name);
+    if (!rich) {
+      return metric;
+    }
+    return {
+      name: metric.name,
+      value: rich.value ?? metric.value,
+      ciLower: rich.ciLower ?? metric.ciLower,
+      ciUpper: rich.ciUpper ?? metric.ciUpper,
+      n: rich.n ?? metric.n,
+      status: rich.status || metric.status,
+    };
+  });
+  const rawNames = new Set(raw.map((metric) => metric.name));
+  return [...merged, ...artifact.filter((metric) => !rawNames.has(metric.name))];
+};
+
+/** Загрузчик метрик по умолчанию: сырой ран + обогащение из `metrics.json`. */
 const loadMetricsFromArtifact = async (runId: string): Promise<RunMetric[]> => {
   const [report, raw] = await Promise.all([fetchMetricsJson(runId), loadRawRunMetrics(runId)]);
-  const artifact = metricsFromReport(report);
-  const seen = new Set(artifact.map((metric) => metric.name));
-  return [...artifact, ...raw.filter((metric) => !seen.has(metric.name))];
+  return mergeMetrics(raw, metricsFromReport(report));
 };
 
 /** Загрузчик сэмплов по умолчанию: `GET /runs/{run_id}/samples`. */
