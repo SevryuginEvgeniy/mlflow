@@ -1,10 +1,13 @@
 import React, { useCallback, useMemo, useRef } from 'react';
 import {
   Avatar,
+  BarChartIcon,
   BeakerIcon,
   Button,
   ClockIcon,
   CloudModelIcon,
+  DashboardIcon,
+  DatabaseIcon,
   DropdownMenu,
   GearIcon,
   HomeIcon,
@@ -37,6 +40,12 @@ import { extractWorkspaceFromSearchParams, useActiveWorkspace } from '../../work
 import { SETTINGS_RETURN_TO_PARAM, SETTINGS_SECTION_GENERAL } from '../../settings/settingsSectionConstants';
 import { getSidebarItemStyles, MlflowSidebarLink } from './MlflowSidebarLink';
 import { ZalaLogo } from '../../zala/ZalaLogo';
+import {
+  isZalaDatasetsActive,
+  isZalaHomeActive,
+  isZalaJobsActive,
+  isZalaLeaderboardActive,
+} from '../../zala/sidebarActive';
 import { DOCS_ROOT, GenAIDocsUrl, MLDocsUrl, Version } from '../constants';
 import { WorkspaceSelector } from '../../workspaces/components/WorkspaceSelector';
 import { MlflowSidebarExperimentItems } from './MlflowSidebarExperimentItems';
@@ -204,10 +213,10 @@ export function MlflowSidebar({
         : []),
       {
         key: 'zala',
-        icon: <BeakerIcon />,
+        icon: <DashboardIcon />,
         linkProps: {
           to: '/zala',
-          isActive: (location: Location) => location.pathname.startsWith('/zala'),
+          isActive: isZalaHomeActive,
           children: <FormattedMessage defaultMessage="ZALABench" description="Sidebar link for ZALABench page" />,
         },
         componentId: 'zala.sidebar.tab_link',
@@ -217,33 +226,42 @@ export function MlflowSidebar({
         icon: <ClockIcon />,
         linkProps: {
           to: '/zala/jobs',
-          isActive: (location: Location) => location.pathname.startsWith('/zala/jobs'),
+          isActive: isZalaJobsActive,
           children: (
-            <FormattedMessage defaultMessage="ZALABench · Планировщик" description="Sidebar link for ZALABench jobs page" />
+            <FormattedMessage
+              defaultMessage="ZALABench · Планировщик"
+              description="Sidebar link for ZALABench jobs page"
+            />
           ),
         },
         componentId: 'zala.sidebar.jobs_tab_link',
       },
       {
         key: 'zala-datasets',
-        icon: <BeakerIcon />,
+        icon: <DatabaseIcon />,
         linkProps: {
           to: '/zala/datasets',
-          isActive: (location: Location) => location.pathname.startsWith('/zala/datasets'),
+          isActive: isZalaDatasetsActive,
           children: (
-            <FormattedMessage defaultMessage="ZALABench · Датасеты" description="Sidebar link for ZALABench datasets page" />
+            <FormattedMessage
+              defaultMessage="ZALABench · Датасеты"
+              description="Sidebar link for ZALABench datasets page"
+            />
           ),
         },
         componentId: 'zala.sidebar.datasets_tab_link',
       },
       {
         key: 'zala-leaderboard',
-        icon: <BeakerIcon />,
+        icon: <BarChartIcon />,
         linkProps: {
           to: '/zala/leaderboard',
-          isActive: (location: Location) => location.pathname.startsWith('/zala/leaderboard'),
+          isActive: isZalaLeaderboardActive,
           children: (
-            <FormattedMessage defaultMessage="ZALABench · Лидерборд" description="Sidebar link for ZALABench leaderboard page" />
+            <FormattedMessage
+              defaultMessage="ZALABench · Лидерборд"
+              description="Sidebar link for ZALABench leaderboard page"
+            />
           ),
         },
         componentId: 'zala.sidebar.leaderboard_tab_link',
