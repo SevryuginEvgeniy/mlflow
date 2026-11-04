@@ -10,6 +10,8 @@
 import { Checkbox, Tag, Typography, useDesignSystemTheme } from '@databricks/design-system';
 
 import type { NXStamp, RunRowData } from './runsApi';
+import { directionOf } from './compare';
+import type { MetricDirection } from './compare';
 
 /** Поля штампа в порядке §3.2; `judge_stamp` — штамп судьи. */
 export const STAMP_FIELDS: Array<{ key: keyof NXStamp; label: string }> = [
@@ -62,6 +64,14 @@ export const relativeTime = (startTimeMs: number, now: Date = new Date()): strin
   return date.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
 };
 
+/** Тон дельты строки по направлению метрики (§3.8), а не по знаку. */
+export const rowDeltaTone = (direction: MetricDirection, value: number | null): 'better' | 'worse' | 'equal' => {
+  if (value === null || value === 0 || direction === 'none') {
+    return 'equal';
+  }
+  return (direction === 'up') === value > 0 ? 'better' : 'worse';
+};
+
 /** Цвет точки статуса: `FINISHED` — зелёный, `FAILED` — красный, `RUNNING` — синий. */
 const statusColor = (status: string, theme: ReturnType<typeof useDesignSystemTheme>['theme']): string => {
   if (status === 'FINISHED') {
@@ -108,6 +118,9 @@ export const RunRow = ({
     base && base.key_metric !== null && run.key_metric !== null && base.key_metric_name === run.key_metric_name
       ? run.key_metric - base.key_metric
       : null;
+  // §3.8: цвет дельты — по направлению метрики, а не по знаку. Для `down`
+  // (латентность, стоимость) рост — хуже, и зелёным он быть не должен.
+  const deltaTone = rowDeltaTone(directionOf(run.key_metric_name ?? ''), delta);
   const diffFields = base && base.run_id !== run.run_id ? stampDiffFields(base.stamp, run.stamp) : [];
   const isSelected = isInTray || base?.run_id === run.run_id;
 
@@ -226,9 +239,9 @@ export const RunRow = ({
               css={{
                 fontSize: 10,
                 color:
-                  delta > 0
+                  deltaTone === 'better'
                     ? theme.colors.textValidationSuccess
-                    : delta < 0
+                    : deltaTone === 'worse'
                       ? theme.colors.textValidationDanger
                       : theme.colors.textSecondary,
               }}

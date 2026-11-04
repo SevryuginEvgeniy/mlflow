@@ -549,6 +549,11 @@ export const RunsPage = (): JSX.Element => {
     window.location.hash = '#/zala/jobs';
   }, []);
 
+  /** Планировщик с предзаполненным датасетом (E5 «Выровнять», E7 «Дозапустить»). */
+  const openPlannerForDataset = useCallback((dataset: string) => {
+    window.location.hash = `#/zala/jobs?dataset=${encodeURIComponent(dataset)}`;
+  }, []);
+
   /** Повтор после неудачной догрузки метрик сравнения. */
   const retryRawRuns = useCallback(() => {
     setRawFailed([]);
@@ -600,8 +605,8 @@ export const RunsPage = (): JSX.Element => {
           </div>
           <div css={{ display: 'flex', alignItems: 'center', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
             <Tag componentId="zala.runs.total" color="indigo">
-              Прогонов: {total}
-              {page?.total_is_lower_bound ? '+' : ''}
+              {/* E11: до первого ответа числа нет — «—», а не ложный ноль. */}
+              Прогонов: {page ? `${total}${page.total_is_lower_bound ? '+' : ''}` : '—'}
             </Tag>
             {loading && <Spinner size="small" />}
             <Button
@@ -906,6 +911,7 @@ export const RunsPage = (): JSX.Element => {
                 onCompare={toggleTrayById}
                 onOpenProgress={openPlanner}
                 onOpenGroup={openPlanner}
+                onRestartSamples={(runId) => openPlannerForDataset(byId.get(runId)?.dataset ?? selectedRun.dataset)}
                 onRenamed={handleRenamed}
               />
             ) : (
@@ -925,6 +931,7 @@ export const RunsPage = (): JSX.Element => {
               onCompare={toggleTrayById}
               onOpenProgress={openPlanner}
               onOpenGroup={openPlanner}
+              onRestartSamples={(runId) => openPlannerForDataset(byId.get(runId)?.dataset ?? selectedRun.dataset)}
               onRenamed={handleRenamed}
             />
           ) : (

@@ -109,7 +109,14 @@ export const CompareSheet = ({
           if (comparable && !comparable.has(row.section)) {
             return false;
           }
-          if (onlyDifferences && row.delta === 0) {
+          // «Только различия» прячет и равные, и пустые строки. Пустая —
+          // это `delta === null` без `insufficient_data` (E7 такие строки
+          // сохраняет: «мало данных» — это различие, а не прочерк).
+          const emptyRow =
+            row.delta === null &&
+            row.a?.status !== 'insufficient_data' &&
+            row.b?.status !== 'insufficient_data';
+          if (onlyDifferences && (row.delta === 0 || emptyRow)) {
             return false;
           }
           if (hideEmpty && row.a?.value == null && row.b?.value == null) {

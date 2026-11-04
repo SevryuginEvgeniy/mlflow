@@ -34,10 +34,13 @@ import {
   useDesignSystemTheme,
 } from '@databricks/design-system';
 
+import { getAjaxUrl } from '../../common/utils/FetchUtils';
 import { fetchMetricsJson } from '../api';
 import { getGroup, getRunSamples, renameRun } from '../jobsApi';
 import type { ZalaGroup, ZalaRunSample } from '../jobsApi';
 import type { RunRowData } from './runsApi';
+import { toCompareRun } from './compare';
+import type { CompareMetric } from './compare';
 
 /**
  * Строка прогона (§3.2) — тип T3 из `runsApi.ts` (там он `RunRowData`).
@@ -105,13 +108,22 @@ export const REGISTRY_ORDER: readonly string[] = [
 /** Префикс наших метрик в MLflow (`metrics/publish.py:32`). */
 const METRIC_PREFIX = 'zala.metric.';
 
-/** Снимает префикс `zala.metric.`; не-строка и пустое дают `''`. */
+/** Префикс метрик производительности (`runner/perf.py`). */
+const PERF_PREFIX = 'zala.perf.';
+
+/** Снимает префикс `zala.metric.` / `zala.perf.`; не-строка и пустое дают `''`. */
 export const stripMetricPrefix = (metricName: string): string => {
   if (typeof metricName !== 'string') {
     return '';
   }
   const name = metricName.trim();
-  return name.startsWith(METRIC_PREFIX) ? name.slice(METRIC_PREFIX.length) : name;
+  if (name.startsWith(METRIC_PREFIX)) {
+    return name.slice(METRIC_PREFIX.length);
+  }
+  if (name.startsWith(PERF_PREFIX)) {
+    return name.slice(PERF_PREFIX.length);
+  }
+  return name;
 };
 
 /** Шаблон секции: `*` — хвост-подстановка (как `_matches` в `sections.py`). */
@@ -293,9 +305,88 @@ export const metricsFromReport = (report: unknown): RunMetric[] => {
   return metrics;
 };
 
-/** Загрузчик метрик по умолчанию: artifact `metrics.json`. */
-const loadMetricsFromArtifact = async (runId: string): Promise<RunMetric[]> =>
-  metricsFromReport(await fetchMetricsJson(runId));
+/** MLflow REST: прогон целиком — источник `zala.perf.*` (D5). */
+const MLFLOW_RUN_GET = 'ajax-api/2.0/mlflow/runs/get';
+
+/** Ответ `runs/get` — только используемые поля. */
+interface MlflowRunPayload {
+  run?: {
+    data?: {
+      /** `value` — число, но `NaN`/`Infinity` сервер отдаёт строкой (GOTCHAS п.107). */
+      metrics?: Array<{ key: string; value: number | string }>;
+      tags?: Array<{ key: string; value: string }>;
+    };
+  };
+}
+
+/** Приводит значение метрики к числу; `NaN` остаётся `NaN`, мусор — `undefined`. */
+const toRawMetricNumber = (value: unknown): number | undefined => {
+  if (typeof value === 'number') {
+    return value;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isNaN(parsed) && value.trim().toLowerCase() !== 'nan') {
+      return undefined;
+    }
+    return parsed;
+  }
+  return undefined;
+};
+
+/** `CompareMetric` → `RunMetric` (n приходит строкой из тега). */
+const toRunMetric = (metric: CompareMetric): RunMetric => ({
+  name: metric.name,
+  value: metric.value,
+  ciLower: metric.ciLower,
+  ciUpper: metric.ciUpper,
+  n: metric.n === null || metric.n === undefined ? null : toFiniteNumber(metric.n),
+  status: metric.status || 'ok',
+});
+
+/**
+ * Метрики производительности из MLflow `runs/get`.
+ *
+ * `metrics.json` пишет только реестр (`metrics/report.py`), а `zala.perf.*`
+ * публикуется отдельно (`runner/perf.py`) — без этого запроса секция
+ * «Производительность» не появляется ни в инспекторе, ни в вердикте (D5).
+ * Ошибка сети не роняет инспектор: artifact остаётся источником истины.
+ */
+const loadRawRunMetrics = async (runId: string): Promise<RunMetric[]> => {
+  try {
+    const response = await fetch(`${getAjaxUrl(MLFLOW_RUN_GET)}?run_id=${encodeURIComponent(runId)}`);
+    if (!response.ok) {
+      return [];
+    }
+    const payload = (await response.json()) as MlflowRunPayload;
+    const metrics: Record<string, number> = {};
+    (payload.run?.data?.metrics ?? []).forEach(({ key, value }) => {
+      const parsed = toRawMetricNumber(value);
+      if (parsed !== undefined) {
+        metrics[key] = parsed;
+      }
+    });
+    const tags: Record<string, string> = {};
+    (payload.run?.data?.tags ?? []).forEach(({ key, value }) => {
+      tags[key] = value;
+    });
+    return toCompareRun({ runId, metrics, tags }).metrics.map(toRunMetric);
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Загрузчик метрик по умолчанию: artifact `metrics.json` + `zala.perf.*`
+ * из MLflow. Artifact — первичный источник (value/CI/n/status), raw
+ * добавляет только те имена, которых в нём нет.
+ */
+const loadMetricsFromArtifact = async (runId: string): Promise<RunMetric[]> => {
+  const [report, raw] = await Promise.all([fetchMetricsJson(runId), loadRawRunMetrics(runId)]);
+  const artifact = metricsFromReport(report);
+  const seen = new Set(artifact.map((metric) => metric.name));
+  return [...artifact, ...raw.filter((metric) => !seen.has(metric.name))];
+};
 
 /** Загрузчик сэмплов по умолчанию: `GET /runs/{run_id}/samples`. */
 const loadSamplesFromService = (runId: string): Promise<ZalaRunSample[]> => getRunSamples(runId);
@@ -363,6 +454,8 @@ export interface RunInspectorProps {
   onOpenProgress?: (runId: string) => void;
   /** «Открыть группу» для составного прогона (E10). */
   onOpenGroup?: (groupId: string) => void;
+  /** «Дозапустить сэмплы» при `insufficient_data` (E7). */
+  onRestartSamples?: (runId: string) => void;
   /** Имя изменилось после переименования — родитель обновляет список. */
   onRenamed?: (runId: string, runName: string) => void;
   /** Инжекция загрузчиков (тесты); по умолчанию — artifact/сервис. */
@@ -459,10 +552,12 @@ const MetricRowView = ({
   metric,
   detailed,
   provisional,
+  onRestartSamples,
 }: {
   metric: RunMetric;
   detailed: boolean;
   provisional: boolean;
+  onRestartSamples?: () => void;
 }) => {
   const { theme } = useDesignSystemTheme();
   const ciText = metricCiText(metric);
@@ -508,6 +603,17 @@ const MetricRowView = ({
         <Tag componentId="zala.run.inspector.metric.provisional" color="lemon">
           предварительно
         </Tag>
+      )}
+      {/* E7: «мало данных» — состояние с действием, а не только текст. */}
+      {insufficient && onRestartSamples && (
+        <Button
+          componentId="zala.run.inspector.metric.restart_samples"
+          size="small"
+          type="tertiary"
+          onClick={onRestartSamples}
+        >
+          Дозапустить сэмплы
+        </Button>
       )}
     </div>
   );
@@ -614,6 +720,7 @@ export const RunInspector = ({
   onOpenSamples,
   onOpenProgress,
   onOpenGroup,
+  onRestartSamples,
   onRenamed,
   loadMetrics = loadMetricsFromArtifact,
   loadSamples = loadSamplesFromService,
@@ -744,7 +851,13 @@ export const RunInspector = ({
           </Typography.Title>
           <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.xs }}>
             {group.metrics.map((metric) => (
-              <MetricRowView key={metric.name} metric={metric} detailed={detailed} provisional={provisional} />
+              <MetricRowView
+                key={metric.name}
+                metric={metric}
+                detailed={detailed}
+                provisional={provisional}
+                onRestartSamples={onRestartSamples ? () => onRestartSamples(run.run_id) : undefined}
+              />
             ))}
           </div>
         </div>

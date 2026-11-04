@@ -125,6 +125,19 @@ describe('CompareSheet', () => {
     expect(text('pass_at_k')).toBeTruthy();
   });
 
+  it('D3: пустая метрика не рисуется прочерком', () => {
+    renderSheet({
+      a: run({ metrics: [metric('pass_at_k', 0.4, 0.3, 0.45), metric('compile_rate', null, null, null, 'not_applicable')] }),
+      b: run({
+        runId: 'run-b',
+        metrics: [metric('pass_at_k', 0.7, 0.6, 0.8), metric('compile_rate', null, null, null, 'not_applicable')],
+      }),
+    });
+    expect(text('pass_at_k')).toBeTruthy();
+    expect(screen.queryByText('compile_rate')).toBeNull();
+    expect(screen.queryByText('—')).toBeNull();
+  });
+
   it('«Закрыть» зовёт onClose', async () => {
     const props = renderSheet();
     await userEvent.click(text('Закрыть'));
