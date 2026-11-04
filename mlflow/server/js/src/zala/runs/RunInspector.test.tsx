@@ -443,7 +443,7 @@ describe('RunInspector — числа и CI (D2)', () => {
       ],
     });
     await userEvent.click(await screen.findByText('Метрики'));
-    await waitFor(() => expect(metricRowTexts().some((text) => text.includes('CI 0.13–0.60'))).toBe(true));
+    await waitFor(() => expect(metricRowTexts().some((text) => text.includes('0.13–0.60'))).toBe(true));
     expect(document.querySelectorAll('[data-component-id="zala.run.inspector.metric.bar"]').length).toBeGreaterThan(0);
   });
 });
@@ -532,5 +532,27 @@ describe('metricBar: полоса только для ограниченных �
 
   it('разрез наследует границу базовой метрики', () => {
     expect(metricBar(metric('exact_match.task_type.factuality', 0.5))).toEqual({ fill: 50, ciStart: null, ciEnd: null });
+  });
+});
+
+describe('Вариант A: сворачиваемые секции', () => {
+  it('«Inspect» свёрнута по умолчанию, клик раскрывает', async () => {
+    const metrics: RunMetric[] = [
+      { name: 'scorer_accuracy', value: 0.44, ciLower: 0.3, ciUpper: 0.58, n: 50, status: 'ok' },
+      { name: 'inspect.accuracy', value: 0.44, ciLower: null, ciUpper: null, n: 50, status: 'ok' },
+    ];
+    renderInspector({ loadMetrics: async () => metrics });
+    await waitFor(() => expect(sectionTitles()).toContain('Качество ответа'));
+    await userEvent.click(screen.getByText('Метрики'));
+    await waitFor(() => expect(sectionTitles()).toContain('Inspect'));
+    expect(metricRowTexts().some((text) => text.includes('inspect.accuracy'))).toBe(false);
+
+    const toggles = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-component-id="zala.run.inspector.section.toggle"]'),
+    );
+    const inspectToggle = toggles.find((el) => (el.textContent || '').includes('Inspect'));
+    expect(inspectToggle).toBeTruthy();
+    await userEvent.click(inspectToggle as HTMLElement);
+    await waitFor(() => expect(metricRowTexts().some((text) => text.includes('inspect.accuracy'))).toBe(true));
   });
 });

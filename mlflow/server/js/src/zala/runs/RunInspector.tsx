@@ -716,6 +716,13 @@ const VerdictCard = ({ metric, provisional }: { metric: RunMetric; provisional: 
  * Сетка, а не `flex-wrap`: колонки выровнены по вертикали между строками,
  * строки плотные — инспектор не «плывёт» при разной длине имени.
  */
+/**
+ * Строка метрики в секции (§3.6, вариант A): имя | значение | полоса | CI | n.
+ *
+ * Плотная сетка: колонка имени фиксирована (до 200 px), значение сразу за
+ * ней — без растянутой пустоты. Причина и статус живут второй строкой под
+ * именем: шестая колонка на узком инспекторе (499 px) обрезается.
+ */
 const MetricRowView = ({
   metric,
   detailed,
@@ -729,17 +736,16 @@ const MetricRowView = ({
 }) => {
   const { theme } = useDesignSystemTheme();
   const ciText = metricCiText(metric);
-  const valueText = metricValueText(metric);
   const insufficient = metric.status === 'insufficient_data';
-  const reason = insufficient ? null : reasonText(metric.reason);
+  const statusText = reasonText(metric.reason) ?? (metric.status !== 'ok' ? metric.status : null);
   return (
     <div
       data-component-id="zala.run.inspector.metric"
       css={{
         display: 'grid',
         gridTemplateColumns: detailed
-          ? 'minmax(140px, 240px) 76px minmax(60px, 120px) 96px 48px minmax(0, auto)'
-          : 'minmax(140px, 240px) 76px 96px minmax(0, auto)',
+          ? 'minmax(0, 200px) 64px 56px 92px 40px'
+          : 'minmax(0, 200px) 64px 92px',
         alignItems: 'center',
         columnGap: theme.spacing.sm,
         rowGap: theme.spacing.xs,
@@ -747,12 +753,38 @@ const MetricRowView = ({
         borderBottom: `1px solid ${theme.colors.border}`,
       }}
     >
-      <Typography.Text
-        title={metric.name}
-        css={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-      >
-        {metric.name}
-      </Typography.Text>
+      <div css={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <Typography.Text
+          title={metric.name}
+          css={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+        >
+          {metric.name}
+        </Typography.Text>
+        {((detailed && statusText) || provisional || (insufficient && onRestartSamples)) && (
+          <div css={{ display: 'flex', alignItems: 'center', gap: theme.spacing.xs, flexWrap: 'wrap', minWidth: 0 }}>
+            {detailed && statusText && (
+              <Typography.Text size="sm" color="secondary" css={{ minWidth: 0 }}>
+                {statusText}
+              </Typography.Text>
+            )}
+            {provisional && (
+              <Tag componentId="zala.run.inspector.metric.provisional" color="lemon">
+                предварительно
+              </Tag>
+            )}
+            {insufficient && onRestartSamples && (
+              <Button
+                componentId="zala.run.inspector.metric.restart_samples"
+                size="small"
+                type="link"
+                onClick={onRestartSamples}
+              >
+                Дозапустить сэмплы
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
       <Typography.Text
         css={{
           fontWeight: 600,
@@ -761,7 +793,7 @@ const MetricRowView = ({
           color: insufficient ? theme.colors.textSecondary : undefined,
         }}
       >
-        {valueText}
+        {insufficient ? '—' : metricValueText(metric)}
       </Typography.Text>
       {detailed && (
         <div css={{ minWidth: 0 }}>
@@ -773,46 +805,17 @@ const MetricRowView = ({
         color="secondary"
         css={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
       >
-        {ciText ? `CI ${ciText}` : ''}
+        {ciText ?? ''}
       </Typography.Text>
       {detailed && (
         <Typography.Text size="sm" color="secondary" css={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
           {metric.n !== null ? `n=${formatMetricNumber(metric.n)}` : ''}
         </Typography.Text>
       )}
-      <div css={{ display: 'flex', alignItems: 'center', gap: theme.spacing.xs, flexWrap: 'wrap' }}>
-        {detailed && metric.status !== 'ok' && (
-          <Tag componentId="zala.run.inspector.metric.status" color={insufficient ? 'lemon' : 'charcoal'}>
-            {metric.status}
-          </Tag>
-        )}
-        {detailed && reason && (
-          <Typography.Text size="sm" color="secondary">
-            {reason}
-          </Typography.Text>
-        )}
-        {provisional && (
-          <Tag componentId="zala.run.inspector.metric.provisional" color="lemon">
-            предварительно
-          </Tag>
-        )}
-        {/* E7: «мало данных» — состояние с действием, а не только текст. */}
-        {insufficient && onRestartSamples && (
-          <Button
-            componentId="zala.run.inspector.metric.restart_samples"
-            size="small"
-            type="tertiary"
-            onClick={onRestartSamples}
-          >
-            Дозапустить сэмплы
-          </Button>
-        )}
-      </div>
     </div>
   );
 };
 
-/** Блок группы (`zala.group_id`) над секциями (§3.6, E10). */
 const GroupBlock = ({
   groupId,
   loadGroup,
@@ -922,6 +925,21 @@ export const RunInspector = ({
   const [tab, setTab] = useState<InspectorTab>('overview');
   // §3.6: «Оценить» открывает модалку судьи, а не планировщик.
   const [judgeOpen, setJudgeOpen] = useState<boolean>(false);
+  // Вариант A: «Прочее» и «Inspect» свёрнуты по умолчанию — это шум, не суть.
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(
+    () => new Set<string>([OTHER_SECTION, 'Inspect']),
+  );
+  const toggleSection = useCallback((section: string) => {
+    setCollapsedSections((current) => {
+      const next = new Set(current);
+      if (next.has(section)) {
+        next.delete(section);
+      } else {
+        next.add(section);
+      }
+      return next;
+    });
+  }, []);
   const [metrics, setMetrics] = useState<RunMetric[]>([]);
   const [metricsLoading, setMetricsLoading] = useState<boolean>(true);
   const [samples, setSamples] = useState<ZalaRunSample[]>([]);
@@ -1063,24 +1081,52 @@ export const RunInspector = ({
 
   const renderSections = (groups: MetricSection[], detailed: boolean) => (
     <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.sm }}>
-      {groups.map((group) => (
-        <div key={group.section} data-component-id="zala.run.inspector.section">
-          <Typography.Title level={5} css={{ marginBottom: theme.spacing.xs }}>
-            {group.section}
-          </Typography.Title>
-          <div css={{ display: 'flex', flexDirection: 'column' }}>
-            {group.metrics.map((metric) => (
-              <MetricRowView
-                key={metric.name}
-                metric={metric}
-                detailed={detailed}
-                provisional={provisional}
-                onRestartSamples={onRestartSamples ? () => onRestartSamples(run.run_id) : undefined}
-              />
-            ))}
+      {groups.map((group) => {
+        const isCollapsed = collapsedSections.has(group.section);
+        return (
+          <div key={group.section} data-component-id="zala.run.inspector.section">
+            <button
+              type="button"
+              data-component-id="zala.run.inspector.section.toggle"
+              aria-expanded={!isCollapsed}
+              onClick={() => toggleSection(group.section)}
+              css={{
+                display: 'flex',
+                alignItems: 'baseline',
+                gap: theme.spacing.xs,
+                width: '100%',
+                padding: `${theme.spacing.xs}px 0`,
+                border: 'none',
+                background: 'none',
+                cursor: 'pointer',
+                textAlign: 'left',
+                color: theme.colors.textPrimary,
+              }}
+            >
+              <span css={{ width: 12, color: theme.colors.textSecondary }}>{isCollapsed ? '▸' : '▾'}</span>
+              <Typography.Title level={5} css={{ marginBottom: 0 }}>
+                {group.section}
+              </Typography.Title>
+              <Typography.Text size="sm" color="secondary">
+                {group.metrics.length}
+              </Typography.Text>
+            </button>
+            {!isCollapsed && (
+              <div css={{ display: 'flex', flexDirection: 'column' }}>
+                {group.metrics.map((metric) => (
+                  <MetricRowView
+                    key={metric.name}
+                    metric={metric}
+                    detailed={detailed}
+                    provisional={provisional}
+                    onRestartSamples={onRestartSamples ? () => onRestartSamples(run.run_id) : undefined}
+                  />
+                ))}
+              </div>
+            )}
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 
