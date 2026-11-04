@@ -13,7 +13,7 @@
 import { TableCell, TableRow, Tag, useDesignSystemTheme } from '@databricks/design-system';
 
 import type { CompareRowData } from './compare';
-import { formatDelta, formatMetricValue } from './compare';
+import { deltaArrow, formatCompareValue, formatDelta, formatMetricValue } from './compare';
 
 /** Колонки таблицы сравнения: подпись и вес по flex (общие с шапкой листа). */
 export const COMPARE_COLUMNS = [
@@ -32,17 +32,6 @@ export const formatCi = (lower: number | null, upper: number | null): string => 
     return '—';
   }
   return `[${formatMetricValue(lower)}, ${formatMetricValue(upper)}]`;
-};
-
-/** Стрелка дельты по тону: вверх/вниз/равно. */
-const deltaArrow = (tone: CompareRowData['tone']): string => {
-  if (tone === 'better') {
-    return '↑';
-  }
-  if (tone === 'worse') {
-    return '↓';
-  }
-  return '=';
 };
 
 export interface CompareRowProps {
@@ -70,7 +59,7 @@ export const CompareRow = ({ row }: CompareRowProps) => {
 
       <TableCell css={{ flex: COMPARE_COLUMNS[1].flex }}>
         <span css={{ color: valueColor }} title={row.preliminary ? 'мало данных: значение предварительное' : undefined}>
-          {formatMetricValue(row.a?.value ?? null)}
+          {formatCompareValue(row.a)}
         </span>
       </TableCell>
 
@@ -81,13 +70,13 @@ export const CompareRow = ({ row }: CompareRowProps) => {
           </span>
         ) : (
           <span css={{ color: toneColor, whiteSpace: 'nowrap' }} title={preliminaryNote || undefined}>
-            {deltaArrow(row.tone)} {formatDelta(row.delta)}
+            {deltaArrow(row.delta)} {formatDelta(row.delta)}
           </span>
         )}
       </TableCell>
 
       <TableCell css={{ flex: COMPARE_COLUMNS[3].flex }}>
-        <span css={{ color: valueColor }}>{formatMetricValue(row.b?.value ?? null)}</span>
+        <span css={{ color: valueColor }}>{formatCompareValue(row.b)}</span>
       </TableCell>
 
       <TableCell css={{ flex: COMPARE_COLUMNS[4].flex }}>

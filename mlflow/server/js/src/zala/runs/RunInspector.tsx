@@ -40,6 +40,7 @@ import { getGroup, getRunSamples, renameRun } from '../jobsApi';
 import type { ZalaGroup, ZalaRunSample } from '../jobsApi';
 import type { RunRowData } from './runsApi';
 import { toCompareRun } from './compare';
+import { isBucketMetric } from './compare';
 import type { CompareMetric } from './compare';
 
 /**
@@ -160,7 +161,7 @@ export const groupMetricsBySection = (metrics: readonly RunMetric[]): MetricSect
   const seen = new Set<string>();
   metrics.forEach((metric) => {
     const name = stripMetricPrefix(metric.name);
-    if (!name || seen.has(name)) {
+    if (!name || seen.has(name) || isBucketMetric(name)) {
       return;
     }
     seen.add(name);
@@ -289,7 +290,7 @@ export const metricsFromReport = (report: unknown): RunMetric[] => {
     }
     const raw = entry as Record<string, unknown>;
     const name = stripMetricPrefix(typeof raw['name'] === 'string' ? raw['name'] : '');
-    if (!name) {
+    if (!name || isBucketMetric(name)) {
       return;
     }
     const ci = Array.isArray(raw['ci']) ? (raw['ci'] as unknown[]) : [];
