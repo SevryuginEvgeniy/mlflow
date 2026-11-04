@@ -171,6 +171,17 @@ describe('compareRows (E6 — метрика есть только у одног
     expect(result.rows[0].preliminary).toBe(true);
   });
 
+  it('D3: пустая метрика у обоих — не строка и не «скрыто»', () => {
+    const a = run({ metrics: [metric('pass_at_k', 0.5), metric('compile_rate', null, null, null, 'not_applicable')] });
+    const b = run({
+      runId: 'run-b',
+      metrics: [metric('pass_at_k', 0.6), metric('compile_rate', null, null, null, 'not_applicable')],
+    });
+    const result = compareRows(a, b);
+    expect(result.rows.map((row) => row.name)).toEqual(['pass_at_k']);
+    expect(result.hiddenCount).toBe(0);
+  });
+
   it('секции §3.1: порядок фиксирован, «Прочее» последняя', () => {
     const a = run({
       metrics: [
@@ -408,6 +419,32 @@ describe('toCompareRun (разбор сырых метрик MLflow)', () => {
     expect(parsed.metrics).toEqual([
       { name: 'pass_at_k', value: null, ciLower: null, ciUpper: null, status: 'insufficient_data' },
     ]);
+  });
+
+  it('D3: not_applicable без значения не становится строкой с прочерком', () => {
+    const parsed = toCompareRun({
+      runId: 'r1',
+      metrics: {},
+      tags: {
+        'zala.metric.compile_rate.status': 'not_applicable',
+        'zala.metric.pass_at_k.status': 'ok',
+      },
+    });
+    expect(parsed.metrics.map((item) => item.name)).toEqual([]);
+  });
+
+  it('D5: zala.perf.* читается с тем же снятием префикса', () => {
+    const parsed = toCompareRun({
+      runId: 'r1',
+      metrics: {
+        'zala.perf.latency_p50': 1.25,
+        'zala.perf.tokens_per_sec': 42,
+        'zala.perf.retry_rate': 0.1,
+      },
+      tags: { 'zala.perf.latency_p50.status': 'ok' },
+    });
+    expect(parsed.metrics.map((item) => item.name)).toEqual(['latency_p50', 'retry_rate', 'tokens_per_sec']);
+    expect(parsed.metrics.find((item) => item.name === 'latency_p50')?.value).toBe(1.25);
   });
 
   it('штамп читается из тегов zala.nx.*', () => {

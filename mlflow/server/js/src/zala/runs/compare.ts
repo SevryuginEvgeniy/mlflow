@@ -65,6 +65,9 @@ const METRIC_PREFIX = 'zala.metric.';
 /** Префикс судейских метрик (`judge/publish.py`). */
 const JUDGE_PREFIX = 'zala.judge.';
 
+/** Префикс метрик производительности (`runner/perf.py`). */
+const PERF_PREFIX = 'zala.perf.';
+
 /** Суффикс нижней границы CI. */
 const CI_LOWER = '.ci_lower';
 
@@ -243,7 +246,7 @@ export interface Verdict {
   counts: { better: number; worse: number; equal: number; total: number };
 }
 
-/** Снимает префикс `zala.metric.` / `zala.judge.`; не-строка даёт `''`. */
+/** Снимает префикс `zala.metric.` / `zala.judge.` / `zala.perf.`; не-строка даёт `''`. */
 export const stripMetricPrefix = (name: string): string => {
   if (typeof name !== 'string') {
     return '';
@@ -254,6 +257,9 @@ export const stripMetricPrefix = (name: string): string => {
   }
   if (trimmed.startsWith(JUDGE_PREFIX)) {
     return trimmed.slice(JUDGE_PREFIX.length);
+  }
+  if (trimmed.startsWith(PERF_PREFIX)) {
+    return trimmed.slice(PERF_PREFIX.length);
   }
   return trimmed;
 };
@@ -340,6 +346,18 @@ export const isRunFinal = (status: string): boolean => (status ?? '').toUpperCas
 const isPreliminary = (metric: CompareMetric | null): boolean =>
   !metric || !isOkStatus(metric.status) || !isFiniteNumber(metric.value);
 
+/**
+ * Метрика без значения и CI — не строка таблицы (§3.1).
+ *
+ * Исключение — `insufficient_data`: это E7, строка нужна, чтобы показать
+ * «мало данных» и действие «Дозапустить сэмплы».
+ */
+const isBlankMetric = (metric: CompareMetric): boolean =>
+  !isFiniteNumber(metric.value) &&
+  !isFiniteNumber(metric.ciLower) &&
+  !isFiniteNumber(metric.ciUpper) &&
+  metric.status !== 'insufficient_data';
+
 const toMetricMap = (run: CompareRun): Map<string, CompareMetric> => {
   const map = new Map<string, CompareMetric>();
   run.metrics.forEach((metric) => {
@@ -356,8 +374,9 @@ const toMetricMap = (run: CompareRun): Map<string, CompareMetric> => {
  *
  * Метрика, которой нет у одного из прогонов, в таблицу не попадает — она
  * уходит в `hidden` и считается в футере (E6). Метрика, которая есть у
- * обоих, но без значения у одной стороны, остаётся: это `insufficient_data`
- * (E7), а не отсутствие метрики.
+ * обоих, но без значения у одной стороны, остаётся только при
+ * `insufficient_data` (E7); пустая с обеих сторон или `not_applicable` —
+ * не строка вовсе (§3.1 «никаких прочерков»).
  */
 export const compareRows = (a: CompareRun, b: CompareRun): CompareRowsResult => {
   const aMetrics = toMetricMap(a);
@@ -382,6 +401,9 @@ export const compareRows = (a: CompareRun, b: CompareRun): CompareRowsResult => 
     const right = bMetrics.get(name) ?? null;
     if (!left || !right) {
       hidden.push(name);
+      return;
+    }
+    if (isBlankMetric(left) || isBlankMetric(right)) {
       return;
     }
     const value = delta(left, right);
@@ -585,10 +607,12 @@ const readStamp = (tags: Record<string, string>): CompareStamp => ({
 /**
  * Приводит сырой прогон MLflow к `CompareRun`.
  *
- * Метрики — плоские ключи `zala.metric.<name>` и `zala.judge.<name>` с
- * суффиксами `.ci_lower` / `.ci_upper`; статус и причина живут в тегах
- * (`<key>.status`, `<key>.n`, `<key>.reason`). Разбивка по каналам
- * (`<key>.task_type.<channel>`) отдельными метриками не считается.
+ * Метрики — плоские ключи `zala.metric.<name>`, `zala.judge.<name>` и
+ * `zala.perf.<name>` с суффиксами `.ci_lower` / `.ci_upper`; статус и
+ * причина живут в тегах (`<key>.status`, `<key>.n`, `<key>.reason`).
+ * Разбивка по каналам (`<key>.task_type.<channel>`) отдельными метриками не
+ * считается. Метрика без значения и CI (кроме `insufficient_data`) в
+ * результат не попадает — §3.1 «никаких прочерков».
  */
 export const toCompareRun = (raw: RawRunLike): CompareRun => {
   const metrics = new Map<string, CompareMetric>();
@@ -604,7 +628,7 @@ export const toCompareRun = (raw: RawRunLike): CompareRun => {
 
   const rawMetrics = raw.metrics ?? {};
   Object.entries(rawMetrics).forEach(([key, value]) => {
-    if (!key.startsWith(METRIC_PREFIX) && !key.startsWith(JUDGE_PREFIX)) {
+    if (!key.startsWith(METRIC_PREFIX) && !key.startsWith(JUDGE_PREFIX) && !key.startsWith(PERF_PREFIX)) {
       return;
     }
     const rest = stripMetricPrefix(key);
@@ -624,7 +648,7 @@ export const toCompareRun = (raw: RawRunLike): CompareRun => {
 
   const rawTags = raw.tags ?? {};
   Object.entries(rawTags).forEach(([key, value]) => {
-    if (!key.startsWith(METRIC_PREFIX) && !key.startsWith(JUDGE_PREFIX)) {
+    if (!key.startsWith(METRIC_PREFIX) && !key.startsWith(JUDGE_PREFIX) && !key.startsWith(PERF_PREFIX)) {
       return;
     }
     const rest = stripMetricPrefix(key);
@@ -654,6 +678,15 @@ export const toCompareRun = (raw: RawRunLike): CompareRun => {
       ...(metric.n === undefined ? {} : { n: metric.n }),
       ...(metric.reason === undefined ? {} : { reason: metric.reason }),
     }))
+    // §3.1: метрика без значения, CI и явного `insufficient_data` — не
+    // строка таблицы. Иначе `not_applicable`-теги дают прочерки (D3).
+    .filter(
+      (metric) =>
+        metric.value !== null ||
+        metric.ciLower !== null ||
+        metric.ciUpper !== null ||
+        metric.status === 'insufficient_data',
+    )
     .sort((left, right) => left.name.localeCompare(right.name));
 
   return {

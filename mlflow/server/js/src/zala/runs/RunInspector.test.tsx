@@ -7,6 +7,7 @@
 import { jest, describe, it, expect, beforeEach } from '@jest/globals';
 import type { ComponentProps } from 'react';
 import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { renderWithIntl } from '@mlflow/mlflow/src/common/utils/TestUtils.react18';
 import { DesignSystemProvider } from '@databricks/design-system';
 
@@ -196,6 +197,18 @@ describe('RunInspector — insufficient_data', () => {
     expect(parsed[0]?.value).toBeNull();
     expect(parsed[0]?.ciLower).toBeNull();
     expect(metricValueText(parsed[0] as RunMetric)).toBe(`мало данных: 4 из ${MIN_N}`);
+  });
+
+  it('E7: у «мало данных» есть действие «Дозапустить сэмплы»', async () => {
+    const onRestartSamples = jest.fn();
+    renderInspector({
+      loadMetrics: async () => [
+        metric({ name: 'pass_at_k', value: null, ciLower: null, ciUpper: null, n: 2, status: 'insufficient_data' }),
+      ],
+      onRestartSamples,
+    });
+    await userEvent.click(await screen.findByText('Дозапустить сэмплы'));
+    expect(onRestartSamples).toHaveBeenCalledWith('run-0001-aaaa');
   });
 });
 
