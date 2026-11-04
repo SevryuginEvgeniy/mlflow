@@ -99,7 +99,7 @@ describe('CompareSheet', () => {
       a: run({ metrics: [metric('pass_at_k', 0.4, 0.3, 0.45)] }),
       b: run({ runId: 'run-b', metrics: [metric('pass_at_k', null, null, null, 'insufficient_data')] }),
     });
-    expect(text('мало данных')).toBeTruthy();
+    expect(screen.getAllByText('мало данных').length).toBeGreaterThan(0);
     expect(matchText(/Мало данных: значения предварительные/)).toBeTruthy();
   });
 
@@ -136,6 +136,26 @@ describe('CompareSheet', () => {
     expect(text('pass_at_k')).toBeTruthy();
     expect(screen.queryByText('compile_rate')).toBeNull();
     expect(screen.queryByText('—')).toBeNull();
+  });
+
+  it('D9/D10: insufficient_data в ячейке и стрелка по знаку дельты', () => {
+    renderSheet({
+      a: run({
+        metrics: [
+          { ...metric('pass_at_k', null, null, null, 'insufficient_data'), n: '3' },
+          metric('latency_p50', 2.1),
+        ],
+      }),
+      b: run({
+        runId: 'run-b',
+        metrics: [
+          { ...metric('pass_at_k', null, null, null, 'insufficient_data'), n: '3' },
+          metric('latency_p50', 0.7),
+        ],
+      }),
+    });
+    expect(screen.getAllByText('мало данных: 3 из 5')).toHaveLength(2);
+    expect(text('↓ -1.4')).toBeTruthy();
   });
 
   it('«Закрыть» зовёт onClose', async () => {

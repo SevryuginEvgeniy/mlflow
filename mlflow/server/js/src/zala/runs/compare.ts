@@ -52,6 +52,7 @@ export const METRIC_DIRECTION = {
   latency_p99: 'down',
   retry_rate: 'down',
   queue_wait_s: 'down',
+  tokens_per_sec: 'up',
   tokens_in: 'down',
   tokens_out: 'down',
   tokens_total: 'down',
@@ -79,6 +80,9 @@ const STATUS_SUFFIX = '.status';
 
 /** Маркер разбивки по каналам — такие ключи не отдельные метрики. */
 const TASK_TYPE_MARKER = '.task_type.';
+
+/** Маркер bucket-разбивки `zala.perf.*` — служебная гистограмма, не метрика. */
+const BUCKET_MARKER = '_bucket_';
 
 /** Статус «всё хорошо»: пустой статус старых прогонов считаем нормальным. */
 const STATUS_OK = 'ok';
@@ -132,6 +136,9 @@ const QUALITY_SECTION = 'Качество ответа';
 
 /** Сколько прогонов помещается в лоток (§3.7). */
 export const MAX_TRAY_RUNS = 3;
+
+/** Порог `n`, ниже которого агрегат не публикуется (`metrics/ci.py:26`). */
+export const MIN_N = 5;
 
 /** Одна метрика прогона: значение, CI и статус. */
 export interface CompareMetric {
@@ -263,6 +270,9 @@ export const stripMetricPrefix = (name: string): string => {
   }
   return trimmed;
 };
+
+/** Служебная bucket-метрика (`latency_p50_bucket_0_50k`) — не строка экрана. */
+export const isBucketMetric = (name: string): boolean => stripMetricPrefix(name).includes(BUCKET_MARKER);
 
 const matchesPattern = (name: string, pattern: string): boolean =>
   pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern;
@@ -632,7 +642,7 @@ export const toCompareRun = (raw: RawRunLike): CompareRun => {
       return;
     }
     const rest = stripMetricPrefix(key);
-    if (!rest || rest.includes(TASK_TYPE_MARKER)) {
+    if (!rest || rest.includes(TASK_TYPE_MARKER) || rest.includes(BUCKET_MARKER)) {
       return;
     }
     if (rest.endsWith(CI_LOWER)) {
@@ -652,7 +662,7 @@ export const toCompareRun = (raw: RawRunLike): CompareRun => {
       return;
     }
     const rest = stripMetricPrefix(key);
-    if (!rest || rest.includes(TASK_TYPE_MARKER)) {
+    if (!rest || rest.includes(TASK_TYPE_MARKER) || rest.includes(BUCKET_MARKER)) {
       return;
     }
     if (rest.endsWith(STATUS_SUFFIX)) {
@@ -731,4 +741,34 @@ export const formatDelta = (value: number | null | undefined): string => {
   }
   const formatted = formatMetricValue(value);
   return value > 0 ? `+${formatted}` : formatted;
+};
+
+/**
+ * Значение метрики для ячейки A/B (§3.8).
+ *
+ * `insufficient_data` — не прочерк, а «мало данных: n из порога» (E7);
+ * остальные без значения — `—` (такие строки в таблицу не попадают).
+ */
+export const formatCompareValue = (metric: CompareMetric | null): string => {
+  if (!metric) {
+    return '—';
+  }
+  if (metric.status === 'insufficient_data') {
+    const n = metric.n === null || metric.n === undefined ? null : Number(metric.n);
+    return n !== null && Number.isFinite(n) ? `мало данных: ${n} из ${MIN_N}` : 'мало данных';
+  }
+  return formatMetricValue(metric.value);
+};
+
+/**
+ * Стрелка изменения значения: `↑` при Δ > 0, `↓` при Δ < 0, `=` при нуле.
+ *
+ * Направление стрелки — по знаку `Δ = B − A`, а не по тону: у `down`-метрики
+ * уменьшение значения — это `↓` (и зелёный цвет), а не `↑` (D10).
+ */
+export const deltaArrow = (value: number | null | undefined): string => {
+  if (!isFiniteNumber(value) || value === 0) {
+    return '=';
+  }
+  return value > 0 ? '↑' : '↓';
 };

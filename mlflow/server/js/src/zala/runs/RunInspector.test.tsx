@@ -156,6 +156,17 @@ describe('RunInspector — раскладка секций', () => {
     const grouped = groupMetricsBySection(parsed);
     expect(grouped.map((entry) => entry.section)).toEqual(['Качество ответа', 'Судья']);
   });
+
+  it('D11: bucket-метрики не попадают в секции', () => {
+    const parsed = metricsFromReport({
+      metrics: [
+        { name: 'zala.perf.latency_p50', value: 1.2, status: 'ok' },
+        { name: 'zala.perf.latency_p50_bucket_0_50k', value: 1.2, status: 'ok' },
+      ],
+    });
+    expect(parsed.map((entry) => entry.name)).toEqual(['latency_p50']);
+    expect(groupMetricsBySection(parsed)[0]?.metrics.map((entry) => entry.name)).toEqual(['latency_p50']);
+  });
 });
 
 describe('RunInspector — insufficient_data', () => {

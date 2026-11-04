@@ -17,10 +17,13 @@ import {
   commonSections,
   conditionsDiff,
   delta,
+  deltaArrow,
   deltaTone,
   directionOf,
+  formatCompareValue,
   formatDelta,
   formatMetricValue,
+  isBucketMetric,
   isRunFinal,
   isSignificant,
   removeFromTray,
@@ -73,6 +76,12 @@ describe('directionOf (E19 — метрика без направления)', (
     expect(directionOf('cost_per_solved_task')).toBe('down');
     expect(directionOf('tokens_total')).toBe('down');
     expect(directionOf('package_hallucination')).toBe('down');
+  });
+
+  it('D12: направления perf-метрик', () => {
+    expect(directionOf('tokens_per_sec')).toBe('up');
+    expect(directionOf('retry_rate')).toBe('down');
+    expect(directionOf('calls_total')).toBe('none');
   });
 
   it('E19: префикс zala.metric./zala.judge. снимается', () => {
@@ -447,6 +456,24 @@ describe('toCompareRun (разбор сырых метрик MLflow)', () => {
     expect(parsed.metrics.find((item) => item.name === 'latency_p50')?.value).toBe(1.25);
   });
 
+  it('D11: bucket-метрики не становятся строками', () => {
+    const parsed = toCompareRun({
+      runId: 'r1',
+      metrics: {
+        'zala.perf.latency_p50': 1.25,
+        'zala.perf.latency_p50_bucket_0_50k': 1.25,
+        'zala.perf.calls_total_bucket_300k_plus': 3,
+      },
+      tags: {
+        'zala.perf.latency_p50_bucket_0_50k.status': 'ok',
+        'zala.perf.calls_total_bucket_300k_plus.status': 'insufficient_data',
+      },
+    });
+    expect(parsed.metrics.map((item) => item.name)).toEqual(['latency_p50']);
+    expect(isBucketMetric('zala.perf.latency_p50_bucket_0_50k')).toBe(true);
+    expect(isBucketMetric('latency_p50')).toBe(false);
+  });
+
   it('штамп читается из тегов zala.nx.*', () => {
     const parsed = toCompareRun({
       runId: 'r1',
@@ -521,6 +548,21 @@ describe('форматирование', () => {
     expect(formatDelta(-0.2)).toBe('-0.2');
     expect(formatDelta(0)).toBe('0');
     expect(formatDelta(null)).toBe('—');
+  });
+
+  it('D9: insufficient_data — «мало данных: n из порога», а не прочерк', () => {
+    expect(formatCompareValue(metric('pass_at_k', null, null, null, 'insufficient_data'))).toBe('мало данных');
+    expect(
+      formatCompareValue({ ...metric('pass_at_k', null, null, null, 'insufficient_data'), n: '3' }),
+    ).toBe('мало данных: 3 из 5');
+    expect(formatCompareValue(metric('pass_at_k', 0.5))).toBe('0.5');
+  });
+
+  it('D10: стрелка по знаку дельты, а не по тону', () => {
+    expect(deltaArrow(-1.406)).toBe('↓');
+    expect(deltaArrow(1.406)).toBe('↑');
+    expect(deltaArrow(0)).toBe('=');
+    expect(deltaArrow(null)).toBe('=');
   });
 });
 
