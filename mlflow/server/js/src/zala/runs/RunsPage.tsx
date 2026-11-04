@@ -907,7 +907,6 @@ export const RunsPage = (): JSX.Element => {
               <RunInspector
                 run={selectedRun}
                 apiToken={apiToken}
-                onJudge={openPlanner}
                 onCompare={toggleTrayById}
                 onOpenProgress={openPlanner}
                 onOpenGroup={openPlanner}
@@ -927,7 +926,6 @@ export const RunsPage = (): JSX.Element => {
             <RunInspector
               run={selectedRun}
               apiToken={apiToken}
-              onJudge={openPlanner}
               onCompare={toggleTrayById}
               onOpenProgress={openPlanner}
               onOpenGroup={openPlanner}

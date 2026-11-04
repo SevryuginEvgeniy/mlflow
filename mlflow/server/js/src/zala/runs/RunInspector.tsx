@@ -41,6 +41,8 @@ import { getGroup, getRunSamples, renameRun } from '../jobsApi';
 import type { ZalaGroup, ZalaRunSample } from '../jobsApi';
 import type { RunRowData } from './runsApi';
 import { toCompareRun } from './compare';
+import { JudgeModal } from './JudgeModal';
+import { SamplesTable } from './SamplesTable';
 import type { CompareMetric } from './compare';
 
 /**
@@ -61,6 +63,8 @@ export interface RunMetric {
   n: number | null;
   /** `ok` / `insufficient_data` / `not_applicable` / `error`. */
   status: string;
+  /** Причина не-ok статуса: тег `zala.metric.<name>.reason` или `metrics.json` (§3.6, E29). */
+  reason?: string | null;
 }
 
 /** Порог `n`, ниже которого агрегат не публикуется (`metrics/ci.py:26`). */
@@ -253,27 +257,81 @@ export const formatMetricNumber = (value: unknown): string => {
   return String(Number(numeric.toFixed(4)));
 };
 
+/**
+ * Число метрики для экрана (§3.6, D2): 2 знака при |v| < 1, иначе 1 знак.
+ *
+ * Никаких `0.13333333333333333`: значение и границы CI печатаются одинаково.
+ */
+export const formatMetricValue = (value: unknown): string => {
+  const numeric = toFiniteNumber(value);
+  if (numeric === null) {
+    return '';
+  }
+  return numeric.toFixed(Math.abs(numeric) < 1 ? 2 : 1);
+};
+
+/** Причина статуса из тега `<metric>.reason` — человеческим текстом (E29). */
+export const reasonText = (reason: string | null | undefined): string | null => {
+  const raw = (reason ?? '').trim();
+  if (!raw) {
+    return null;
+  }
+  if (raw === 'no_solved_samples') {
+    return 'нет решённых задач';
+  }
+  if (raw === 'no_tool_calls') {
+    return 'нет вызовов инструментов';
+  }
+  if (raw === 'no_task_with_n_ge_k') {
+    return 'нет задач с n ≥ k';
+  }
+  if (raw === 'no_samples') {
+    return 'нет сэмплов';
+  }
+  if (raw === 'no_scored_samples') {
+    return 'нет оценённых сэмплов';
+  }
+  const threshold = /^n=(\d+)\s*<\s*min_n=(\d+)$/.exec(raw);
+  if (threshold) {
+    return `мало данных: ${threshold[1]} из ${threshold[2]}`;
+  }
+  return raw;
+};
+
 /** Метрика «есть на экране»: значение или явный `insufficient_data`. */
 export const isMetricVisible = (metric: RunMetric): boolean =>
   metric.status === 'insufficient_data' || toFiniteNumber(metric.value) !== null;
 
-/** Текст значения: число либо «мало данных: n из порога» (§3.6, §3.8). */
+/** Ровно ноль — такая метрика скрывается переключателем «Скрыть нулевые» (E30). */
+export const isZeroMetric = (metric: RunMetric): boolean => toFiniteNumber(metric.value) === 0;
+
+/** Разрез `.task_type.<channel>` / `_bucket_*` — сворачивается под базовой метрикой (D10). */
+export const isBreakdownMetric = (metricName: string): boolean => {
+  const name = stripMetricPrefix(metricName);
+  return name.includes(TASK_TYPE_MARKER) || name.includes(BUCKET_MARKER);
+};
+
+/** Текст значения: причина статуса, число либо «мало данных: n из порога» (§3.6, E29). */
 export const metricValueText = (metric: RunMetric): string => {
   if (metric.status === 'insufficient_data') {
+    const reason = reasonText(metric.reason);
+    if (reason) {
+      return reason;
+    }
     const n = toFiniteNumber(metric.n);
     return n === null ? 'мало данных' : `мало данных: ${n} из ${MIN_N}`;
   }
-  return formatMetricNumber(metric.value);
+  return formatMetricValue(metric.value);
 };
 
-/** `[нижняя, верхняя]` границы CI; `null`, если хоть одной нет. */
+/** Границы CI текстом `0.13–0.60`; `null`, если хоть одной нет. */
 export const metricCiText = (metric: RunMetric): string | null => {
   const lower = toFiniteNumber(metric.ciLower);
   const upper = toFiniteNumber(metric.ciUpper);
   if (lower === null || upper === null) {
     return null;
   }
-  return `${formatMetricNumber(lower)} … ${formatMetricNumber(upper)}`;
+  return `${formatMetricValue(lower)}–${formatMetricValue(upper)}`;
 };
 
 /** Полоса метрики: заливка значения и отрезок CI в процентах шкалы. */
@@ -342,6 +400,7 @@ export const metricsFromReport = (report: unknown): RunMetric[] => {
       ciUpper: toFiniteNumber(ci[1]),
       n: toFiniteNumber(raw['n']),
       status: typeof raw['status'] === 'string' && raw['status'] ? raw['status'] : 'ok',
+      reason: typeof raw['reason'] === 'string' && raw['reason'] ? raw['reason'] : null,
     });
   });
   return metrics;
@@ -384,6 +443,7 @@ const toRunMetric = (metric: CompareMetric): RunMetric => ({
   ciUpper: metric.ciUpper,
   n: metric.n === null || metric.n === undefined ? null : toFiniteNumber(metric.n),
   status: metric.status || 'ok',
+  reason: metric.reason ?? null,
 });
 
 /**
@@ -441,6 +501,7 @@ export const mergeMetrics = (raw: readonly RunMetric[], artifact: readonly RunMe
       ciUpper: rich.ciUpper ?? metric.ciUpper,
       n: rich.n ?? metric.n,
       status: rich.status || metric.status,
+      reason: rich.reason ?? metric.reason ?? null,
     };
   });
   const rawNames = new Set(raw.map((metric) => metric.name));
@@ -495,8 +556,8 @@ const TABS: ReadonlyArray<{ id: InspectorTab; label: string; componentId: string
   { id: 'judge', label: 'Судья', componentId: 'zala.run.inspector.tab.judge' },
 ];
 
-/** Сколько последних сэмплов показывает инспектор (§3.6). */
-export const SAMPLES_PREVIEW = 20;
+/** Сколько последних сэмплов показывает «Обзор» (§3.6). */
+export const SAMPLES_PREVIEW = 10;
 
 export interface RunInspectorProps {
   /** Строка прогона (§3.2). */
@@ -509,8 +570,6 @@ export interface RunInspectorProps {
    * (GOTCHAS п.207 — новых ошибок линта не добавляем).
    */
   apiToken?: string;
-  /** «Оценить»: поставить судейский job. */
-  onJudge?: (runId: string) => void;
   /** «Сравнить»: положить прогон в лоток сравнения. */
   onCompare?: (runId: string) => void;
   /** «Открыть все» в блоке сэмплов. */
@@ -529,10 +588,55 @@ export interface RunInspectorProps {
   loadGroup?: (groupId: string) => Promise<ZalaGroup>;
 }
 
+/** Полоса метрики: заливка = значение, усы = CI (D2, D3). */
+const MetricBarView = ({ metric, height = 6 }: { metric: RunMetric; height?: number }) => {
+  const { theme } = useDesignSystemTheme();
+  const bar = metricBar(metric);
+  if (!bar) {
+    return null;
+  }
+  return (
+    <div
+      data-component-id="zala.run.inspector.metric.bar"
+      css={{
+        position: 'relative',
+        height,
+        width: '100%',
+        borderRadius: height / 2,
+        background: theme.colors.backgroundPrimary,
+        border: `1px solid ${theme.colors.border}`,
+        overflow: 'hidden',
+      }}
+    >
+      {bar.ciStart !== null && bar.ciEnd !== null && (
+        <div
+          css={{
+            position: 'absolute',
+            top: 0,
+            bottom: 0,
+            left: `${bar.ciStart}%`,
+            width: `${Math.max(0, bar.ciEnd - bar.ciStart)}%`,
+            background: theme.colors.actionDefaultBackgroundHover,
+          }}
+        />
+      )}
+      <div
+        css={{
+          position: 'absolute',
+          top: 0,
+          bottom: 0,
+          left: 0,
+          width: `${bar.fill}%`,
+          background: theme.colors.actionPrimaryBackgroundDefault,
+        }}
+      />
+    </div>
+  );
+};
+
 /** Карточка вердикт-полосы: имя, значение (или «мало данных»), CI и полоса. */
 const VerdictCard = ({ metric, provisional }: { metric: RunMetric; provisional: boolean }) => {
   const { theme } = useDesignSystemTheme();
-  const bar = metricBar(metric);
   const ciText = metricCiText(metric);
   return (
     <div
@@ -573,46 +677,17 @@ const VerdictCard = ({ metric, provisional }: { metric: RunMetric; provisional: 
           95% CI: {ciText}
         </Typography.Text>
       )}
-      {bar && (
-        <div
-          css={{
-            position: 'relative',
-            height: 6,
-            borderRadius: 3,
-            background: theme.colors.backgroundPrimary,
-            border: `1px solid ${theme.colors.border}`,
-            overflow: 'hidden',
-          }}
-        >
-          {bar.ciStart !== null && bar.ciEnd !== null && (
-            <div
-              css={{
-                position: 'absolute',
-                top: 0,
-                bottom: 0,
-                left: `${bar.ciStart}%`,
-                width: `${Math.max(0, bar.ciEnd - bar.ciStart)}%`,
-                background: theme.colors.actionDefaultBackgroundHover,
-              }}
-            />
-          )}
-          <div
-            css={{
-              position: 'absolute',
-              top: 0,
-              bottom: 0,
-              left: 0,
-              width: `${bar.fill}%`,
-              background: theme.colors.actionPrimaryBackgroundDefault,
-            }}
-          />
-        </div>
-      )}
+      <MetricBarView metric={metric} />
     </div>
   );
 };
 
-/** Строка метрики в секции: имя, значение, CI, n и статус. */
+/**
+ * Строка метрики в секции (§3.6, D9): имя | значение | полоса | CI | n | статус.
+ *
+ * Сетка, а не `flex-wrap`: колонки выровнены по вертикали между строками,
+ * строки плотные — инспектор не «плывёт» при разной длине имени.
+ */
 const MetricRowView = ({
   metric,
   detailed,
@@ -628,58 +703,83 @@ const MetricRowView = ({
   const ciText = metricCiText(metric);
   const valueText = metricValueText(metric);
   const insufficient = metric.status === 'insufficient_data';
+  const reason = insufficient ? null : reasonText(metric.reason);
   return (
     <div
       data-component-id="zala.run.inspector.metric"
       css={{
-        display: 'flex',
-        alignItems: 'baseline',
-        gap: theme.spacing.sm,
-        flexWrap: 'wrap',
-        paddingBottom: theme.spacing.xs,
+        display: 'grid',
+        gridTemplateColumns: detailed
+          ? 'minmax(120px, 1.5fr) minmax(56px, auto) minmax(80px, 1fr) minmax(84px, auto) 44px minmax(0, auto)'
+          : 'minmax(120px, 1.5fr) minmax(56px, auto) minmax(84px, auto) minmax(0, auto)',
+        alignItems: 'center',
+        columnGap: theme.spacing.sm,
+        rowGap: theme.spacing.xs,
+        padding: `${theme.spacing.xs}px 0`,
         borderBottom: `1px solid ${theme.colors.border}`,
       }}
     >
-      <Typography.Text css={{ flex: '1 1 160px', minWidth: 0 }}>{metric.name}</Typography.Text>
+      <Typography.Text
+        title={metric.name}
+        css={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+      >
+        {metric.name}
+      </Typography.Text>
       <Typography.Text
         css={{
           fontWeight: 600,
+          textAlign: 'right',
+          fontVariantNumeric: 'tabular-nums',
           color: insufficient ? theme.colors.textSecondary : undefined,
         }}
       >
         {valueText}
       </Typography.Text>
-      {ciText && (
-        <Typography.Text size="sm" color="secondary">
-          [{ciText}]
+      {detailed && (
+        <div css={{ minWidth: 0 }}>
+          <MetricBarView metric={metric} height={5} />
+        </div>
+      )}
+      <Typography.Text
+        size="sm"
+        color="secondary"
+        css={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
+      >
+        {ciText ? `CI ${ciText}` : ''}
+      </Typography.Text>
+      {detailed && (
+        <Typography.Text size="sm" color="secondary" css={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+          {metric.n !== null ? `n=${formatMetricNumber(metric.n)}` : ''}
         </Typography.Text>
       )}
-      {detailed && metric.n !== null && (
-        <Typography.Text size="sm" color="secondary">
-          n={formatMetricNumber(metric.n)}
-        </Typography.Text>
-      )}
-      {detailed && metric.status !== 'ok' && (
-        <Tag componentId="zala.run.inspector.metric.status" color={insufficient ? 'lemon' : 'charcoal'}>
-          {metric.status}
-        </Tag>
-      )}
-      {provisional && (
-        <Tag componentId="zala.run.inspector.metric.provisional" color="lemon">
-          предварительно
-        </Tag>
-      )}
-      {/* E7: «мало данных» — состояние с действием, а не только текст. */}
-      {insufficient && onRestartSamples && (
-        <Button
-          componentId="zala.run.inspector.metric.restart_samples"
-          size="small"
-          type="tertiary"
-          onClick={onRestartSamples}
-        >
-          Дозапустить сэмплы
-        </Button>
-      )}
+      <div css={{ display: 'flex', alignItems: 'center', gap: theme.spacing.xs, flexWrap: 'wrap' }}>
+        {detailed && metric.status !== 'ok' && (
+          <Tag componentId="zala.run.inspector.metric.status" color={insufficient ? 'lemon' : 'charcoal'}>
+            {metric.status}
+          </Tag>
+        )}
+        {detailed && reason && (
+          <Typography.Text size="sm" color="secondary">
+            {reason}
+          </Typography.Text>
+        )}
+        {provisional && (
+          <Tag componentId="zala.run.inspector.metric.provisional" color="lemon">
+            предварительно
+          </Tag>
+        )}
+        {/* E7: «мало данных» — состояние с действием, а не только текст. */}
+        {insufficient && onRestartSamples && (
+          <Button
+            componentId="zala.run.inspector.metric.restart_samples"
+            size="small"
+            type="tertiary"
+            onClick={onRestartSamples}
+          >
+            Дозапустить сэмплы
+          </Button>
+        )}
+      </div>
     </div>
   );
 };
@@ -780,7 +880,6 @@ const GroupBlock = ({
 export const RunInspector = ({
   run,
   apiToken,
-  onJudge,
   onCompare,
   onOpenSamples,
   onOpenProgress,
@@ -793,6 +892,8 @@ export const RunInspector = ({
 }: RunInspectorProps) => {
   const { theme } = useDesignSystemTheme();
   const [tab, setTab] = useState<InspectorTab>('overview');
+  // §3.6: «Оценить» открывает модалку судьи, а не планировщик.
+  const [judgeOpen, setJudgeOpen] = useState<boolean>(false);
   const [metrics, setMetrics] = useState<RunMetric[]>([]);
   const [metricsLoading, setMetricsLoading] = useState<boolean>(true);
   const [samples, setSamples] = useState<ZalaRunSample[]>([]);
@@ -897,10 +998,35 @@ export const RunInspector = ({
   const visibleMetrics = useMemo(() => metrics.filter(isMetricVisible), [metrics]);
   const sections = useMemo(() => groupMetricsBySection(visibleMetrics), [visibleMetrics]);
   const judgeSections = useMemo(() => sections.filter((group) => group.section === 'Судья'), [sections]);
+  /** «Обзор» — только вердикт, качество ответа и судья; разрезы свёрнуты (§3.6, D6, D10). */
+  const overviewSections = useMemo(
+    () =>
+      groupMetricsBySection(visibleMetrics.filter((metric) => !isBreakdownMetric(metric.name))).filter(
+        (group) => group.section === 'Качество ответа' || group.section === 'Судья',
+      ),
+    [visibleMetrics],
+  );
   const verdict = useMemo(() => verdictMetrics(visibleMetrics), [visibleMetrics]);
   const provisional = run.status === 'RUNNING';
   const noMetrics = !metricsLoading && visibleMetrics.length === 0;
   const previewSamples = samples.slice(-SAMPLES_PREVIEW);
+
+  const [hideZero, setHideZero] = useState<boolean>(true);
+  const [showBreakdowns, setShowBreakdowns] = useState<boolean>(false);
+
+  /** «Метрики» — все секции, нули и разрезы прячутся переключателями (E30, D10). */
+  const metricsTabSections = useMemo(() => {
+    const filtered = visibleMetrics.filter((metric) => {
+      if (hideZero && isZeroMetric(metric)) {
+        return false;
+      }
+      if (!showBreakdowns && isBreakdownMetric(metric.name)) {
+        return false;
+      }
+      return true;
+    });
+    return groupMetricsBySection(filtered);
+  }, [visibleMetrics, hideZero, showBreakdowns]);
 
   const openSamples = useCallback(() => {
     setTab('samples');
@@ -908,13 +1034,13 @@ export const RunInspector = ({
   }, [onOpenSamples, run.run_id]);
 
   const renderSections = (groups: MetricSection[], detailed: boolean) => (
-    <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.md }}>
+    <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.sm }}>
       {groups.map((group) => (
         <div key={group.section} data-component-id="zala.run.inspector.section">
           <Typography.Title level={5} css={{ marginBottom: theme.spacing.xs }}>
             {group.section}
           </Typography.Title>
-          <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.xs }}>
+          <div css={{ display: 'flex', flexDirection: 'column' }}>
             {group.metrics.map((metric) => (
               <MetricRowView
                 key={metric.name}
@@ -999,16 +1125,18 @@ export const RunInspector = ({
       css={{
         display: 'flex',
         flexDirection: 'column',
-        gap: theme.spacing.md,
-        padding: theme.spacing.md,
+        gap: theme.spacing.sm,
+        padding: theme.spacing.sm,
         background: theme.colors.backgroundPrimary,
+        width: '100%',
+        boxSizing: 'border-box',
         minWidth: 0,
       }}
     >
-      {/* 1. Шапка: имя с переименованием, статус, модель · датасет · время, действия. */}
+      {/* 1. Шапка: одна строка — имя, статус, модель · датасет · время, действия справа. */}
       <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.xs }}>
-        <div css={{ display: 'flex', alignItems: 'flex-start', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
-          <div css={{ flex: '1 1 240px', minWidth: 0 }}>
+        <div css={{ display: 'flex', alignItems: 'center', gap: theme.spacing.sm, flexWrap: 'wrap', minWidth: 0 }}>
+          <div css={{ display: 'flex', alignItems: 'center', gap: theme.spacing.xs, minWidth: 0, flex: '0 1 auto' }}>
             {renameEditing ? (
               <Input
                 componentId="zala.run.inspector.rename_input"
@@ -1026,10 +1154,21 @@ export const RunInspector = ({
                 disabled={renameSaving}
                 autoFocus
                 maxLength={64}
+                css={{ minWidth: 220 }}
               />
             ) : (
-              <div css={{ display: 'flex', alignItems: 'center', gap: theme.spacing.xs }}>
-                <Typography.Title level={4} css={{ marginBottom: 0, wordBreak: 'break-word' }}>
+              <>
+                <Typography.Title
+                  level={4}
+                  title={displayName}
+                  css={{
+                    marginBottom: 0,
+                    minWidth: 0,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
                   {displayName}
                 </Typography.Title>
                 <Button
@@ -1042,34 +1181,28 @@ export const RunInspector = ({
                 >
                   <PencilIcon />
                 </Button>
-              </div>
+              </>
             )}
-            <div
-              css={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: theme.spacing.xs,
-                flexWrap: 'wrap',
-                marginTop: theme.spacing.xs,
-              }}
-            >
-              <Tag componentId="zala.run.inspector.status" color={statusTagColor(run.status)}>
-                {run.status}
-              </Tag>
-              {run.group_id && (
-                <Tag componentId="zala.run.inspector.group_tag" color="indigo">
-                  группа
-                </Tag>
-              )}
-              <Typography.Text size="sm" color="secondary">
-                {run.model} · {run.dataset} · {formatRunTime(run.start_time)}
-              </Typography.Text>
-            </div>
           </div>
-          <div css={{ display: 'flex', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
+          <Tag componentId="zala.run.inspector.status" color={statusTagColor(run.status)}>
+            {run.status}
+          </Tag>
+          {run.group_id && (
+            <Tag componentId="zala.run.inspector.group_tag" color="indigo">
+              группа
+            </Tag>
+          )}
+          <Typography.Text
+            size="sm"
+            color="secondary"
+            css={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          >
+            {run.model} · {run.dataset} · {formatRunTime(run.start_time)}
+          </Typography.Text>
+          <div css={{ marginLeft: 'auto', display: 'flex', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
             <Button
               componentId="zala.run.inspector.judge"
-              onClick={() => onJudge?.(run.run_id)}
+              onClick={() => setJudgeOpen(true)}
               disabled={run.status !== 'FINISHED'}
             >
               Оценить
@@ -1162,7 +1295,7 @@ export const RunInspector = ({
       )}
 
       {/* 3. Вкладки. */}
-      <div css={{ display: 'flex', gap: theme.spacing.xs, flexWrap: 'wrap' }}>
+      <div css={{ display: 'flex', gap: theme.spacing.xs, flexWrap: 'wrap', alignItems: 'center' }}>
         {TABS.map((item) => (
           <Button
             key={item.id}
@@ -1185,18 +1318,71 @@ export const RunInspector = ({
 
       {/* 4. Секции по фактическим метрикам. */}
       {metricsLoading && <Spinner size="small" />}
-      {!metricsLoading && tab === 'overview' && sections.length > 0 && renderSections(sections, false)}
-      {!metricsLoading && tab === 'metrics' && sections.length > 0 && renderSections(sections, true)}
+      {!metricsLoading && tab === 'overview' && overviewSections.length > 0 && renderSections(overviewSections, false)}
+      {!metricsLoading && tab === 'metrics' && (
+        <div css={{ display: 'flex', gap: theme.spacing.xs, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Button
+            componentId="zala.run.inspector.metrics.hide_zero"
+            type={hideZero ? 'primary' : 'tertiary'}
+            size="small"
+            onClick={() => setHideZero((value) => !value)}
+          >
+            Скрыть нулевые
+          </Button>
+          <Button
+            componentId="zala.run.inspector.metrics.breakdowns"
+            type={showBreakdowns ? 'primary' : 'tertiary'}
+            size="small"
+            onClick={() => setShowBreakdowns((value) => !value)}
+          >
+            Разрезы
+          </Button>
+        </div>
+      )}
+      {!metricsLoading && tab === 'metrics' && metricsTabSections.length > 0 && renderSections(metricsTabSections, true)}
+      {!metricsLoading && tab === 'metrics' && metricsTabSections.length === 0 && sections.length > 0 && (
+        <Typography.Text size="sm" color="secondary">
+          Все метрики скрыты переключателями
+        </Typography.Text>
+      )}
       {!metricsLoading && tab === 'judge' && judgeSections.length > 0 && renderSections(judgeSections, true)}
       {!metricsLoading && tab === 'judge' && judgeSections.length === 0 && (
         <Typography.Text size="sm" color="secondary">
           Судейских метрик у прогона нет
         </Typography.Text>
       )}
+      {tab === 'judge' && (
+        <Button
+          componentId="zala.run.inspector.judge_tab.evaluate"
+          css={{ alignSelf: 'flex-start' }}
+          onClick={() => setJudgeOpen(true)}
+          disabled={run.status !== 'FINISHED'}
+        >
+          Оценить прогон
+        </Button>
+      )}
 
-      {/* 5. Сэмплы: 20 последних с вердиктом, «Открыть все». */}
+      {/* 5. Сэмплы: 10 последних на «Обзоре», все — на вкладке «Сэмплы». */}
       {tab === 'overview' && renderSamples(previewSamples, true)}
-      {tab === 'samples' && renderSamples(samples, false)}
+      {tab === 'samples' && <SamplesTable samples={samples} onJudge={() => setJudgeOpen(true)} />}
+      {!metricsLoading && tab === 'overview' && sections.length > 0 && (
+        <Button
+          componentId="zala.run.inspector.metrics.open_all"
+          type="link"
+          size="small"
+          css={{ alignSelf: 'flex-start' }}
+          onClick={() => setTab('metrics')}
+        >
+          Все метрики
+        </Button>
+      )}
+
+      <JudgeModal
+        runId={run.run_id}
+        runModel={run.model}
+        visible={judgeOpen}
+        onClose={() => setJudgeOpen(false)}
+      />
     </div>
   );
 };

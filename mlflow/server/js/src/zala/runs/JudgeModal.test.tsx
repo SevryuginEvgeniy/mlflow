@@ -1,0 +1,165 @@
+/**
+ * Модалка «Оценить прогон» (E31, §3.6).
+ *
+ * Сеть подменяется модулем `../jobsApi`: тест не ходит ни в MLflow, ни в
+ * сервис (GOTCHAS п.105 — jest из дерева форка).
+ */
+import { jest, describe, it, expect, beforeEach } from '@jest/globals';
+import type { ComponentProps } from 'react';
+import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { renderWithIntl } from '@mlflow/mlflow/src/common/utils/TestUtils.react18';
+import { DesignSystemProvider } from '@databricks/design-system';
+
+import { createJudgeJob, listModels, ZalaApiError } from '../jobsApi';
+import { JudgeModal } from './JudgeModal';
+
+jest.mock('../jobsApi', () => ({
+  listModels: jest.fn(),
+  createJudgeJob: jest.fn(),
+  ZalaApiError: class ZalaApiError extends Error {
+    status: number;
+
+    constructor(message: string, status: number) {
+      super(message);
+      this.name = 'ZalaApiError';
+      this.status = status;
+    }
+  },
+}));
+
+const TOKEN_KEY = 'zala.apiToken';
+
+const job = (jobId: string) => ({
+  jobId,
+  taskName: 'judge',
+  status: 'pending',
+  model: 'DS-CLUSTER',
+  dataset: '',
+  scheduledAt: null,
+  createdAt: '2026-01-01T10:00:00Z',
+  startedAt: null,
+  finishedAt: null,
+  attempts: 0,
+  progressDone: 0,
+  progressTotal: null,
+  error: null,
+  rolledOver: false,
+  experiment: 'zalabench',
+  groupId: null,
+  priority: 0,
+  timeLimitS: null,
+  modelRoles: {},
+  queueAhead: 0,
+  judgeKinds: ['single'],
+});
+
+const renderModal = (overrides: Partial<ComponentProps<typeof JudgeModal>> = {}) => {
+  const props: ComponentProps<typeof JudgeModal> = {
+    runId: 'run-0001-aaaa',
+    runModel: 'GLM-CLUSTER',
+    visible: true,
+    onClose: jest.fn(),
+    ...overrides,
+  };
+  renderWithIntl(
+    <DesignSystemProvider>
+      <JudgeModal {...props} />
+    </DesignSystemProvider>,
+  );
+  return props;
+};
+
+const openModelSelect = async () => {
+  await userEvent.click(await screen.findByRole('combobox'));
+};
+
+describe('E31: модалка «Оценить прогон»', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    sessionStorage.setItem(TOKEN_KEY, 'secret-token');
+    jest.mocked(listModels).mockResolvedValue(['GLM-CLUSTER', 'DS-CLUSTER']);
+    jest.mocked(createJudgeJob).mockResolvedValue(job('job-0001'));
+  });
+
+  it('E31: модалка открывается и исключает модель прогона из списка судей', async () => {
+    renderModal();
+    expect(await screen.findByText('Оценить прогон')).toBeTruthy();
+    await openModelSelect();
+    expect(await screen.findByText('DS-CLUSTER')).toBeTruthy();
+    expect(screen.queryByText('GLM-CLUSTER')).toBeNull();
+  });
+
+  it('E31: при visible=false модалка не рисуется', () => {
+    renderModal({ visible: false });
+    expect(document.querySelector('[data-component-id="zala.judge.modal"]')).toBeNull();
+  });
+
+  it('E31: отправка вызывает createJudgeJob с правильным payload', async () => {
+    const onSubmitted = jest.fn();
+    renderModal({ onSubmitted });
+    await openModelSelect();
+    await userEvent.click(await screen.findByText('DS-CLUSTER'));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'single' }));
+    const concurrency = document.querySelector<HTMLInputElement>('[data-component-id="zala.judge.concurrency"]');
+    expect(concurrency).not.toBeNull();
+    await userEvent.clear(concurrency as HTMLInputElement);
+    await userEvent.type(concurrency as HTMLInputElement, '8');
+    await userEvent.click(document.querySelector('[data-component-id="zala.judge.submit"]') as HTMLElement);
+
+    await waitFor(() =>
+      expect(createJudgeJob).toHaveBeenCalledWith(
+        {
+          runId: 'run-0001-aaaa',
+          judgeModel: 'DS-CLUSTER',
+          kinds: ['single'],
+          referenceRunId: undefined,
+          concurrency: 8,
+        },
+        'secret-token',
+      ),
+    );
+    expect(await screen.findByText('Job job-0001 поставлен в очередь')).toBeTruthy();
+    expect(onSubmitted).toHaveBeenCalledWith('job-0001');
+  });
+
+  it('E31: pairwise без эталона — ошибка, job не ставится', async () => {
+    renderModal();
+    await openModelSelect();
+    await userEvent.click(await screen.findByText('DS-CLUSTER'));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'pairwise' }));
+    await userEvent.click(document.querySelector('[data-component-id="zala.judge.submit"]') as HTMLElement);
+    expect(await screen.findByText(/Укажите run_id эталона/)).toBeTruthy();
+    expect(createJudgeJob).not.toHaveBeenCalled();
+  });
+
+  it('E31: без режимов — ошибка, job не ставится', async () => {
+    renderModal();
+    await openModelSelect();
+    await userEvent.click(await screen.findByText('DS-CLUSTER'));
+    await userEvent.click(document.querySelector('[data-component-id="zala.judge.submit"]') as HTMLElement);
+    expect(await screen.findByText(/Выберите хотя бы один режим/)).toBeTruthy();
+    expect(createJudgeJob).not.toHaveBeenCalled();
+  });
+
+  it('E31: без токена — ошибка, job не ставится', async () => {
+    sessionStorage.removeItem(TOKEN_KEY);
+    renderModal();
+    await openModelSelect();
+    await userEvent.click(await screen.findByText('DS-CLUSTER'));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'single' }));
+    await userEvent.click(document.querySelector('[data-component-id="zala.judge.submit"]') as HTMLElement);
+    expect(await screen.findByText(/Токен не задан/)).toBeTruthy();
+    expect(createJudgeJob).not.toHaveBeenCalled();
+  });
+
+  it('E31: 401 от сервиса — «неверный токен»', async () => {
+    jest.mocked(createJudgeJob).mockRejectedValue(new ZalaApiError('Unauthorized', 401));
+    renderModal();
+    await openModelSelect();
+    await userEvent.click(await screen.findByText('DS-CLUSTER'));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'single' }));
+    await userEvent.click(document.querySelector('[data-component-id="zala.judge.submit"]') as HTMLElement);
+    expect(await screen.findByText(/Неверный токен/)).toBeTruthy();
+  });
+});
