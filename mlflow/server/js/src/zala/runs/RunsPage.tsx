@@ -1,5 +1,5 @@
 /**
- * ZALABench — страница прогонов `/#/zala` (фаза 10, T3).
+ * ZALABench — страница прогонов `/#/zala` (фаза 10, T3 + сборка T6).
  *
  * Два пояса (§3.4): список фиксированной ширины со своей прокруткой и
  * инспектор, который занимает остаток и никогда не уезжает под список.
@@ -9,11 +9,17 @@
  * Состояние фильтров живёт только в URL (§3.3): локального `useState` для
  * них нет, `limit` меняет размер страницы и не сбрасывает `a`/`b`.
  *
- * Инспектор (T4) и лист сравнения (T5) здесь — заглушки-контейнеры: T3
- * даёт им место в раскладке, наполняют их отдельные тикеты.
+ * Сборка T6: пояс инспектора — настоящий `RunInspector` (T4), низ пояса
+ * списка — `CompareTray` (T5), поверх инспектора — `CompareSheet` (T5),
+ * вторичный вид пояса списка — `RunsMatrix` (§3.11).
+ *
+ * Метрики для листа сравнения и матрицы догружаются отдельно: `GET /runs`
+ * отдаёт строку без метрик (§3.2), а листу нужны value/CI/status. Источник —
+ * MLflow REST `runs/get` (метрики + теги прогона), разбор — `toCompareRun`
+ * из `compare.ts`, тот же адаптер, что у T5.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -26,6 +32,7 @@ import {
   useDesignSystemTheme,
 } from '@databricks/design-system';
 
+import { getAjaxUrl } from '../../common/utils/FetchUtils';
 import { useSearchParams } from '../../common/utils/RoutingUtils';
 import { ZalaApiError } from '../jobsApi';
 import type { FacetItem, RunRowData, RunsDays, RunsFilters, RunsLimit, RunsPageData } from './runsApi';
@@ -41,6 +48,14 @@ import {
   isAbortError,
 } from './runsApi';
 import { RunList } from './RunList';
+import { RunInspector } from './RunInspector';
+import { CompareTray } from './CompareTray';
+import type { TrayItem } from './CompareTray';
+import { CompareSheet } from './CompareSheet';
+import { RunsMatrix } from './RunsMatrix';
+import type { MatrixRun } from './RunsMatrix';
+import type { CompareRun, RawRunLike } from './compare';
+import { toCompareRun } from './compare';
 import {
   NarrowInspectorOverlay,
   RunsEmptyState,
@@ -55,6 +70,18 @@ const BELT_HEIGHT = 'calc(100vh - 148px)';
 
 /** Ширина пояса списка (§3.4). */
 const LIST_BELT_WIDTH = 400;
+
+/**
+ * Сколько строк матрица догружает метриками.
+ *
+ * Матрице нужны метрики КАЖДОЙ строки, а `GET /runs` их не отдаёт — это
+ * отдельный запрос на прогон. 50 строк — предел, за которым открытие
+ * матрицы превращается в 200 запросов к MLflow; остальное видно в списке.
+ */
+const MATRIX_ROW_LIMIT = 50;
+
+/** Ключ sessionStorage с Bearer-токеном сервиса (как в `JobsPage.tsx:40`). */
+const TOKEN_STORAGE_KEY = 'zala.apiToken';
 
 /** Окна `days` с подписями. */
 const DAYS_OPTIONS: Array<{ value: RunsDays; label: string }> = [
@@ -85,140 +112,153 @@ const facetOptions = (items: FacetItem[] | undefined, current: string): string[]
   return names;
 };
 
-/** Заглушка пояса инспектора: место под T4. */
-const InspectorPlaceholder = ({ run }: { run: RunRowData | null }) => {
+/**
+ * Читает токен из sessionStorage — тот же ключ, что у планировщика.
+ *
+ * Прямой доступ к хранилищу ловится `@databricks/no-direct-storage`;
+ * `useSessionStorage` в форке нет, а `JobsPage` свой `readToken` не
+ * экспортирует, поэтому здесь тот же приём, что в `LeaderboardPage.tsx:178`:
+ * точечный `eslint-disable` с объяснением (правило не защищённое —
+ * GOTCHAS п.202 касается только `no-dynamic-property-value`).
+ */
+const readToken = (): string => {
+  try {
+    // eslint-disable-next-line @databricks/no-direct-storage -- токен вне React, как в JobsPage
+    return sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+};
+
+/** MLflow REST: прогон целиком (метрики + теги) — источник для `toCompareRun`. */
+const MLFLOW_RUN_GET = 'ajax-api/2.0/mlflow/runs/get';
+
+/** Ответ `runs/get` — только используемые поля. */
+interface MlflowRunPayload {
+  run?: {
+    info?: { run_id?: string; run_name?: string; status?: string };
+    data?: {
+      /** `value` — число, но `NaN`/`Infinity` сервер отдаёт строкой (GOTCHAS п.107). */
+      metrics?: Array<{ key: string; value: number | string }>;
+      tags?: Array<{ key: string; value: string }>;
+    };
+  };
+}
+
+/** Приводит значение метрики к числу; `NaN` остаётся `NaN`, мусор — `undefined`. */
+const toMetricNumber = (value: unknown): number | undefined => {
+  if (typeof value === 'number') {
+    return value;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isNaN(parsed) && value.trim().toLowerCase() !== 'nan') {
+      return undefined;
+    }
+    return parsed;
+  }
+  return undefined;
+};
+
+/**
+ * Метрики и теги прогона из MLflow REST, приведённые к `CompareRun` (§3.7).
+ *
+ * `searchZalaRuns` (`api.ts`) здесь не подходит: он ищет по `experiment_ids`,
+ * а `GET /runs/{id}` id эксперимента не отдаёт. `runs/get` — тот же MLflow
+ * REST и тот же набор полей (`data.metrics` + `data.tags`), но по одному
+ * прогону и без лишнего поиска.
+ */
+const fetchRawRun = async (run: RunRowData): Promise<CompareRun> => {
+  const response = await fetch(`${getAjaxUrl(MLFLOW_RUN_GET)}?run_id=${encodeURIComponent(run.run_id)}`);
+  if (!response.ok) {
+    throw new Error(`MLflow вернул ${response.status} на runs/get`);
+  }
+  const payload = (await response.json()) as MlflowRunPayload;
+  const metrics: Record<string, number> = {};
+  (payload.run?.data?.metrics ?? []).forEach(({ key, value }) => {
+    const parsed = toMetricNumber(value);
+    if (parsed !== undefined) {
+      metrics[key] = parsed;
+    }
+  });
+  const tags: Record<string, string> = {};
+  (payload.run?.data?.tags ?? []).forEach(({ key, value }) => {
+    tags[key] = value;
+  });
+  const raw: RawRunLike = {
+    runId: run.run_id,
+    runName: payload.run?.info?.run_name || run.run_name,
+    model: run.model,
+    dataset: run.dataset,
+    status: payload.run?.info?.status || run.status,
+    metrics,
+    tags,
+  };
+  return toCompareRun(raw);
+};
+
+/** Пустой пояс инспектора: прогон ещё не выбран. */
+const InspectorEmpty = () => {
   const { theme } = useDesignSystemTheme();
   return (
     <div
-      data-component-id="zala.runs.inspector"
+      data-component-id="zala.runs.inspector.empty"
       css={{
         height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: theme.spacing.xs,
         padding: theme.spacing.lg,
+        textAlign: 'center',
         backgroundColor: theme.colors.backgroundSecondary,
         border: `1px solid ${theme.colors.border}`,
-        borderRadius: 4,
+        borderRadius: theme.general.borderRadiusBase,
       }}
     >
-      <Typography.Title level={4} css={{ marginBottom: theme.spacing.xs }}>
-        Инспектор
-      </Typography.Title>
-      {run ? (
+      <Typography.Text css={{ fontWeight: 600 }}>Выберите прогон в списке</Typography.Text>
+      <Typography.Text color="secondary" size="sm">
+        Детали, метрики и сэмплы появятся здесь.
+      </Typography.Text>
+    </div>
+  );
+};
+
+/** Пояс инспектора, пока метрики сравнения грузятся (или не загрузились). */
+const CompareLoading = ({ failed, onRetry }: { failed: boolean; onRetry: () => void }) => {
+  const { theme } = useDesignSystemTheme();
+  return (
+    <div
+      data-component-id="zala.runs.compare_loading"
+      css={{
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: theme.spacing.sm,
+        padding: theme.spacing.lg,
+        textAlign: 'center',
+        backgroundColor: theme.colors.backgroundSecondary,
+        border: `1px solid ${theme.colors.border}`,
+        borderRadius: theme.general.borderRadiusBase,
+      }}
+    >
+      {failed ? (
         <>
-          <Typography.Text css={{ display: 'block', fontWeight: 600 }}>{run.run_name}</Typography.Text>
-          <Typography.Text color="secondary" css={{ display: 'block' }}>
-            {run.model} · {run.dataset} · {run.status}
+          <Typography.Text css={{ fontWeight: 600 }}>Не удалось загрузить метрики прогонов</Typography.Text>
+          <Typography.Text color="secondary" size="sm">
+            Лист сравнения строится по метрикам из MLflow; без них сравнивать нечего.
           </Typography.Text>
+          <Button componentId="zala.runs.compare_loading.retry" onClick={onRetry}>
+            Повторить
+          </Button>
         </>
       ) : (
-        <Typography.Text color="secondary">Выберите прогон в списке — детали появятся здесь.</Typography.Text>
-      )}
-      <Typography.Paragraph color="secondary" css={{ marginTop: theme.spacing.md }}>
-        T4 наполняет этот пояс: шапка прогона, вердикт-полоса, вкладки и секции по фактическим метрикам (§3.6).
-      </Typography.Paragraph>
-    </div>
-  );
-};
-
-/** Заглушка листа сравнения: место под T5, ширина пояса инспектора (§3.7). */
-const CompareSheetPlaceholder = ({
-  base,
-  other,
-  onClose,
-}: {
-  base: RunRowData;
-  other: RunRowData;
-  onClose: () => void;
-}) => {
-  const { theme } = useDesignSystemTheme();
-  return (
-    <div
-      data-component-id="zala.runs.compare_sheet"
-      css={{
-        position: 'absolute',
-        inset: 0,
-        overflowY: 'auto',
-        padding: theme.spacing.lg,
-        backgroundColor: theme.colors.backgroundPrimary,
-        border: `1px solid ${theme.colors.border}`,
-        borderRadius: 4,
-      }}
-    >
-      <div css={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: theme.spacing.sm }}>
-        <Typography.Title level={4} css={{ marginBottom: 0 }}>
-          Сравнение прогонов
-        </Typography.Title>
-        <Button componentId="zala.runs.compare_sheet.close" size="small" onClick={onClose}>
-          Закрыть
-        </Button>
-      </div>
-      <Typography.Paragraph color="secondary" css={{ marginTop: theme.spacing.sm }}>
-        {base.run_name} → {other.run_name}
-      </Typography.Paragraph>
-      <Typography.Paragraph color="secondary">
-        T5 наполняет лист: вердикт-заголовок, панель условий, таблица метрик с дельтой и значимостью (§3.7–§3.8).
-      </Typography.Paragraph>
-    </div>
-  );
-};
-
-/** Заглушка лотка сравнения: место под T5, `sticky` внизу пояса списка (§3.7). */
-const TrayPlaceholder = ({
-  runs,
-  onCompare,
-  onClear,
-  onRemove,
-}: {
-  runs: RunRowData[];
-  onCompare: () => void;
-  onClear: () => void;
-  onRemove: (runId: string) => void;
-}) => {
-  const { theme } = useDesignSystemTheme();
-  const labels = ['A', 'B', 'C'];
-  return (
-    <div
-      data-component-id="zala.runs.tray"
-      css={{
-        position: 'sticky',
-        bottom: 0,
-        display: 'flex',
-        flexWrap: 'wrap',
-        alignItems: 'center',
-        gap: theme.spacing.xs,
-        padding: theme.spacing.sm,
-        borderTop: `1px solid ${theme.colors.border}`,
-        backgroundColor: theme.colors.backgroundSecondary,
-      }}
-    >
-      {runs.length === 0 ? (
-        <Typography.Text color="secondary" size="sm">
-          Отметьте два прогона, чтобы сравнить
-        </Typography.Text>
-      ) : (
         <>
-          {runs.map((run, index) => (
-            <Tag
-              key={run.run_id}
-              componentId="zala.runs.tray.chip"
-              color="indigo"
-              closable
-              onClose={() => onRemove(run.run_id)}
-            >
-              {labels[index] ?? index + 1} · {run.model} {run.run_id.slice(0, 8)}
-            </Tag>
-          ))}
-          <Button
-            componentId="zala.runs.tray.compare"
-            size="small"
-            type="primary"
-            disabled={runs.length < 2}
-            onClick={onCompare}
-          >
-            Сравнить
-          </Button>
-          <Button componentId="zala.runs.tray.clear" size="small" onClick={onClear}>
-            Очистить
-          </Button>
+          <Spinner size="small" />
+          <Typography.Text color="secondary">Загружаем метрики для сравнения…</Typography.Text>
         </>
       )}
     </div>
@@ -246,6 +286,14 @@ export const RunsPage = (): JSX.Element => {
   const [tray, setTray] = useState<string[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [view, setView] = useState<'list' | 'matrix'>('list');
+  const [apiToken] = useState<string>(() => readToken());
+
+  // Метрики прогонов для листа сравнения и матрицы (§3.7, §3.11).
+  const [rawRuns, setRawRuns] = useState<Record<string, CompareRun>>({});
+  const [rawFailed, setRawFailed] = useState<string[]>([]);
+  const loadedRaw = useRef<Set<string>>(new Set());
+  const inFlightRaw = useRef<Set<string>>(new Set());
 
   /** Запись фильтров в URL: `a`/`b` сохраняются (§3.3). */
   const updateFilters = useCallback(
@@ -354,6 +402,69 @@ export const RunsPage = (): JSX.Element => {
     () => tray.map((runId) => byId.get(runId)).filter((run): run is RunRowData => Boolean(run)),
     [tray, byId],
   );
+  const trayItems: TrayItem[] = useMemo(
+    () => trayRuns.map((run) => ({ runId: run.run_id, model: run.model, runName: run.run_name })),
+    [trayRuns],
+  );
+
+  /**
+   * Догрузка метрик прогона (value/CI/status) — один запрос на прогон.
+   *
+   * Кеш — `loadedRaw`, а не состояние: эффекты ниже зависят от объектов
+   * строк, которые пересоздаются при каждом обновлении списка, и без кеша
+   * один и тот же прогон запрашивался бы заново.
+   */
+  const loadRawRun = useCallback((run: RunRowData) => {
+    if (loadedRaw.current.has(run.run_id) || inFlightRaw.current.has(run.run_id)) {
+      return;
+    }
+    inFlightRaw.current.add(run.run_id);
+    fetchRawRun(run)
+      .then((raw) => {
+        loadedRaw.current.add(run.run_id);
+        setRawRuns((current) => ({ ...current, [run.run_id]: raw }));
+      })
+      .catch(() => {
+        setRawFailed((current) => (current.includes(run.run_id) ? current : [...current, run.run_id]));
+      })
+      .finally(() => {
+        inFlightRaw.current.delete(run.run_id);
+      });
+  }, []);
+
+  // Метрики для листа сравнения: `GET /runs` их не отдаёт (§3.2, T5).
+  useEffect(() => {
+    if (baseRun) {
+      loadRawRun(baseRun);
+    }
+    if (otherRun) {
+      loadRawRun(otherRun);
+    }
+  }, [baseRun, otherRun, loadRawRun]);
+
+  const matrixItems = useMemo(() => items.slice(0, MATRIX_ROW_LIMIT), [items]);
+  const activeView = filters.dataset === ANY_VALUE ? 'list' : view;
+
+  // Матрица: колонки — пересечение фактических метрик датасета (§3.11).
+  useEffect(() => {
+    if (activeView !== 'matrix') {
+      return;
+    }
+    matrixItems.forEach((run) => loadRawRun(run));
+  }, [activeView, matrixItems, loadRawRun]);
+
+  const matrixRuns: MatrixRun[] = useMemo(
+    () =>
+      matrixItems
+        .filter((run) => !rawFailed.includes(run.run_id))
+        .map((run) => ({
+          runId: run.run_id,
+          runName: run.run_name,
+          model: run.model,
+          metrics: rawRuns[run.run_id]?.metrics ?? null,
+        })),
+    [matrixItems, rawRuns, rawFailed],
+  );
 
   const toggleTray = useCallback((run: RunRowData) => {
     setTray((current) => {
@@ -404,6 +515,56 @@ export const RunsPage = (): JSX.Element => {
       setCompareIds(tray[0], tray[1]);
     }
   }, [setCompareIds, tray]);
+
+  /** Клик по строке матрицы: прогон становится базой, `b` не перетирается. */
+  const selectBase = useCallback(
+    (runId: string) => {
+      setSelectedRunId(runId);
+      setCompareIds(runId, otherId && otherId !== runId ? otherId : null);
+    },
+    [otherId, setCompareIds],
+  );
+
+  const toggleTrayById = useCallback(
+    (runId: string) => {
+      const run = byId.get(runId);
+      if (run) {
+        toggleTray(run);
+      }
+    },
+    [byId, toggleTray],
+  );
+
+  /** Переименование в инспекторе: строка списка обновляется на месте. */
+  const handleRenamed = useCallback((runId: string, runName: string) => {
+    setItems((current) => current.map((run) => (run.run_id === runId ? { ...run, run_name: runName } : run)));
+    setExtraRuns((current) => {
+      const existing = current[runId];
+      return existing ? { ...current, [runId]: { ...existing, run_name: runName } } : current;
+    });
+  }, []);
+
+  /** Действия инспектора, которым нужен планировщик (судейство, группы, прогресс). */
+  const openPlanner = useCallback(() => {
+    window.location.hash = '#/zala/jobs';
+  }, []);
+
+  /** Повтор после неудачной догрузки метрик сравнения. */
+  const retryRawRuns = useCallback(() => {
+    setRawFailed([]);
+    [baseRun, otherRun].forEach((run) => {
+      if (run) {
+        loadedRaw.current.delete(run.run_id);
+        loadRawRun(run);
+      }
+    });
+  }, [baseRun, otherRun, loadRawRun]);
+
+  const compareA = baseRun ? (rawRuns[baseRun.run_id] ?? null) : null;
+  const compareB = otherRun ? (rawRuns[otherRun.run_id] ?? null) : null;
+  const compareFailed = Boolean(
+    (baseRun && rawFailed.includes(baseRun.run_id)) || (otherRun && rawFailed.includes(otherRun.run_id)),
+  );
 
   const total = page?.total ?? 0;
   const hasMore = Boolean(page?.next_cursor);
@@ -619,6 +780,42 @@ export const RunsPage = (): JSX.Element => {
             borderRight: narrow ? 'none' : `1px solid ${theme.colors.border}`,
           }}
         >
+          {/* Переключатель вида — только на одном датасете (§3.11). */}
+          {filters.dataset !== ANY_VALUE && (
+            <div
+              data-component-id="zala.runs.view_switch"
+              css={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: theme.spacing.xs,
+                padding: `${theme.spacing.xs}px 0`,
+                borderBottom: `1px solid ${theme.colors.border}`,
+              }}
+            >
+              <Button
+                componentId="zala.runs.view_switch.list"
+                size="small"
+                type={activeView === 'list' ? 'primary' : 'tertiary'}
+                onClick={() => setView('list')}
+              >
+                Список
+              </Button>
+              <Button
+                componentId="zala.runs.view_switch.matrix"
+                size="small"
+                type={activeView === 'matrix' ? 'primary' : 'tertiary'}
+                onClick={() => setView('matrix')}
+              >
+                Матрица
+              </Button>
+              {activeView === 'matrix' && items.length > MATRIX_ROW_LIMIT && (
+                <Typography.Text color="secondary" size="sm">
+                  {`первые ${MATRIX_ROW_LIMIT}`}
+                </Typography.Text>
+              )}
+            </div>
+          )}
+
           <div css={{ flex: '1 1 auto' }}>
             {error ? (
               <RunsUnavailableState
@@ -630,6 +827,14 @@ export const RunsPage = (): JSX.Element => {
               <RunsEmptyState onOpenPlanner={() => (window.location.hash = '#/zala/jobs')} />
             ) : noMatch ? (
               <RunsNoMatchState hint={noMatchHint(filters, page?.facets ?? null)} onReset={resetFilters} />
+            ) : activeView === 'matrix' ? (
+              <RunsMatrix
+                runs={matrixRuns}
+                baseId={baseId}
+                trayIds={tray}
+                onSelectBase={selectBase}
+                onToggleTray={toggleTrayById}
+              />
             ) : (
               <RunList
                 runs={items}
@@ -650,8 +855,8 @@ export const RunsPage = (): JSX.Element => {
               />
             )}
           </div>
-          <TrayPlaceholder
-            runs={trayRuns}
+          <CompareTray
+            runs={trayItems}
             onCompare={compareTray}
             onClear={clearTray}
             onRemove={(runId) => setTray((current) => current.filter((id) => id !== runId))}
@@ -670,10 +875,41 @@ export const RunsPage = (): JSX.Element => {
               position: 'relative',
             }}
           >
-            {compareOpen && baseRun && otherRun ? (
-              <CompareSheetPlaceholder base={baseRun} other={otherRun} onClose={() => setCompareIds(null, null)} />
+            {compareOpen ? (
+              compareA && compareB ? (
+                <CompareSheet
+                  a={compareA}
+                  b={compareB}
+                  onClose={() => setCompareIds(null, null)}
+                  onCopyLink={copyLink}
+                  linkCopied={notice === 'Ссылка скопирована'}
+                  onShowSamples={(side) => {
+                    const target = side === 'a' ? baseRun : otherRun;
+                    if (target) {
+                      setSelectedRunId(target.run_id);
+                    }
+                    setCompareIds(null, null);
+                  }}
+                  onAlignConditions={() => {
+                    const dataset = baseRun?.dataset ?? '';
+                    window.location.hash = `#/zala/jobs?dataset=${encodeURIComponent(dataset)}`;
+                  }}
+                />
+              ) : (
+                <CompareLoading failed={compareFailed} onRetry={retryRawRuns} />
+              )
+            ) : selectedRun ? (
+              <RunInspector
+                run={selectedRun}
+                apiToken={apiToken}
+                onJudge={openPlanner}
+                onCompare={toggleTrayById}
+                onOpenProgress={openPlanner}
+                onOpenGroup={openPlanner}
+                onRenamed={handleRenamed}
+              />
             ) : (
-              <InspectorPlaceholder run={selectedRun} />
+              <InspectorEmpty />
             )}
           </div>
         )}
@@ -681,7 +917,19 @@ export const RunsPage = (): JSX.Element => {
 
       {narrow && (
         <NarrowInspectorOverlay open={selectedRunId !== null} onClose={() => setSelectedRunId(null)}>
-          <InspectorPlaceholder run={selectedRun} />
+          {selectedRun ? (
+            <RunInspector
+              run={selectedRun}
+              apiToken={apiToken}
+              onJudge={openPlanner}
+              onCompare={toggleTrayById}
+              onOpenProgress={openPlanner}
+              onOpenGroup={openPlanner}
+              onRenamed={handleRenamed}
+            />
+          ) : (
+            <InspectorEmpty />
+          )}
         </NarrowInspectorOverlay>
       )}
     </div>
