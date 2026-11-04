@@ -1,5 +1,5 @@
 import { createMLflowRoutePath, createRouteElement, type DocumentTitleHandle } from '../common/utils/RoutingUtils';
-import ZalaPage from './ZalaPage';
+import RunsPage from './runs/RunsPage';
 import JobsPage from './JobsPage';
 import DatasetsPage from './DatasetsPage';
 import LeaderboardPage from './LeaderboardPage';
@@ -10,7 +10,7 @@ import LeaderboardPage from './LeaderboardPage';
 export const getZalaRouteDefs = () => [
   {
     path: createMLflowRoutePath('/zala'),
-    element: createRouteElement(ZalaPage),
+    element: createRouteElement(RunsPage),
     pageId: 'zala.home',
     handle: { getPageTitle: () => 'ZALABench' } satisfies DocumentTitleHandle,
   },
