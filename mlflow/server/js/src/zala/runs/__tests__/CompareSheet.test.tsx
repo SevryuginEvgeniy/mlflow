@@ -1,0 +1,133 @@
+/**
+ * Лист сравнения — рендер §3.7: вердикт-заголовок, панель условий (E5),
+ * счётчик скрытых метрик (E6), «мало данных» (E7), пустое состояние (E12)
+ * и переключатель «Только различия».
+ */
+import { describe, it, expect, jest } from '@jest/globals';
+import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { renderWithIntl } from '@mlflow/mlflow/src/common/utils/TestUtils.react18';
+import { DesignSystemProvider } from '@databricks/design-system';
+
+import type { CompareMetric, CompareRun, CompareStamp } from '../compare';
+import CompareSheet from '../CompareSheet';
+import type { CompareSheetProps } from '../CompareSheet';
+
+const stamp = (overrides: Partial<CompareStamp> = {}): CompareStamp => ({
+  dataset: 'nx-dataset',
+  scoring: 'nx-scoring',
+  judge: 'nx-judge',
+  ground_truth: 'nx-gt',
+  prompts: 'nx-prompts',
+  judge_stamp: 'judge-stamp',
+  ...overrides,
+});
+
+const metric = (
+  name: string,
+  value: number | null,
+  ciLower: number | null = null,
+  ciUpper: number | null = null,
+  status = 'ok',
+): CompareMetric => ({ name, value, ciLower, ciUpper, status });
+
+const run = (overrides: Partial<CompareRun> = {}): CompareRun => ({
+  runId: 'run-a',
+  runName: 'GLM run',
+  model: 'GLM',
+  dataset: 'math_notools',
+  status: 'FINISHED',
+  stamp: stamp(),
+  metrics: [],
+  ...overrides,
+});
+
+const buildProps = (overrides: Partial<CompareSheetProps> = {}): CompareSheetProps => ({
+  a: run(),
+  b: run({ runId: 'run-b', runName: 'DS run', model: 'DS-CLUSTER' }),
+  onClose: jest.fn(),
+  ...overrides,
+});
+
+const renderSheet = (overrides: Partial<CompareSheetProps> = {}) => {
+  const props = buildProps(overrides);
+  renderWithIntl(
+    <DesignSystemProvider>
+      <CompareSheet {...props} />
+    </DesignSystemProvider>,
+  );
+  return props;
+};
+
+const text = (value: string): HTMLElement => screen.getByText(value);
+const matchText = (value: RegExp): HTMLElement => screen.getByText(value);
+
+describe('CompareSheet', () => {
+  it('вердикт: значимая разница называет победителя и метрику', () => {
+    renderSheet({
+      a: run({ metrics: [metric('pass_at_k', 0.4, 0.3, 0.45)] }),
+      b: run({ runId: 'run-b', runName: 'DS run', metrics: [metric('pass_at_k', 0.7, 0.6, 0.8)] }),
+    });
+    expect(matchText(/DS run лучше: pass_at_k \+0\.3/)).toBeTruthy();
+    expect(text('значимо')).toBeTruthy();
+  });
+
+  it('E5: панель условий показывает чипы различий и пометку «справочно»', () => {
+    renderSheet({
+      a: run({ metrics: [metric('pass_at_k', 0.4, 0.3, 0.45)] }),
+      b: run({
+        runId: 'run-b',
+        stamp: stamp({ prompts: 'other' }),
+        metrics: [metric('pass_at_k', 0.7, 0.6, 0.8)],
+      }),
+    });
+    expect(text('Условия различаются — часть чисел справочно')).toBeTruthy();
+    expect(text('prompts ≠')).toBeTruthy();
+    expect(matchText(/Сравнимо только общее/)).toBeTruthy();
+  });
+
+  it('E6: метрика без пары — в футере «скрыто 1 метрик»', () => {
+    renderSheet({
+      a: run({ metrics: [metric('pass_at_k', 0.4, 0.3, 0.45), metric('exact_match', 0.9, 0.8, 0.95)] }),
+      b: run({ runId: 'run-b', metrics: [metric('pass_at_k', 0.7, 0.6, 0.8)] }),
+    });
+    expect(text('скрыто 1 метрик')).toBeTruthy();
+  });
+
+  it('E7: insufficient_data — «мало данных» и вердикт без победителя', () => {
+    renderSheet({
+      a: run({ metrics: [metric('pass_at_k', 0.4, 0.3, 0.45)] }),
+      b: run({ runId: 'run-b', metrics: [metric('pass_at_k', null, null, null, 'insufficient_data')] }),
+    });
+    expect(text('мало данных')).toBeTruthy();
+    expect(matchText(/Мало данных: значения предварительные/)).toBeTruthy();
+  });
+
+  it('E12: без второго прогона — пустое состояние с действием', async () => {
+    const onCompareWithBase = jest.fn();
+    renderSheet({ b: null, onCompareWithBase });
+    expect(text('Сравнение пустое')).toBeTruthy();
+    await userEvent.click(text('Сравнить с базой'));
+    expect(onCompareWithBase).toHaveBeenCalledTimes(1);
+  });
+
+  it('«Только различия» включён по умолчанию и прячет равные строки', async () => {
+    renderSheet({
+      a: run({ metrics: [metric('pass_at_k', 0.5, 0.4, 0.6), metric('exact_match', 0.9, 0.8, 0.95)] }),
+      b: run({
+        runId: 'run-b',
+        metrics: [metric('pass_at_k', 0.5, 0.4, 0.6), metric('exact_match', 0.7, 0.6, 0.8)],
+      }),
+    });
+    expect(screen.queryByText('pass_at_k')).toBeNull();
+    expect(text('exact_match')).toBeTruthy();
+    await userEvent.click(screen.getByLabelText('Только различия'));
+    expect(text('pass_at_k')).toBeTruthy();
+  });
+
+  it('«Закрыть» зовёт onClose', async () => {
+    const props = renderSheet();
+    await userEvent.click(text('Закрыть'));
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+});
