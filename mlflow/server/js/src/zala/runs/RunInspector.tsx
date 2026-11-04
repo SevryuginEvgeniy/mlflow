@@ -335,20 +335,48 @@ export const metricCiText = (metric: RunMetric): string | null => {
 };
 
 /** Полоса метрики: заливка значения и отрезок CI в процентах шкалы. */
+/**
+ * Верхняя граница шкалы метрики; `null` — метрика без границы.
+ *
+ * Полоса имеет смысл только там, где значение нормировано: доля 0..1 или
+ * оценка судьи 0..10. У `tokens_total`, `latency_p95`, `cost_per_solved_task`
+ * границы нет — рисовать полосу от произвольного максимума значит врать
+ * (раньше масштаб брался от самого значения, и любая метрика была «полной»).
+ */
+export const metricDomain = (metricName: string): number | null => {
+  const name = baseMetricName(metricName);
+  if (name === 'judge_score' || name.startsWith('judge_')) {
+    return 10;
+  }
+  // `inspect.accuracy` и `inspect.task.<task>.<scorer>.accuracy` — доля 0..1.
+  if (name === 'inspect.accuracy' || name.endsWith('.accuracy')) {
+    return 1;
+  }
+  const bounded = [
+    'exact_match',
+    'scorer_accuracy',
+    'pass_at_k',
+    'pass_k',
+    'compile_rate',
+    'task_completion_rate',
+    'tool_call_accuracy',
+    'retry_rate',
+    'package_hallucination',
+  ];
+  return bounded.includes(name) ? 1 : null;
+};
+
+/** Полоса метрики: заливка значения и отрезок CI в процентах шкалы. */
 export const metricBar = (metric: RunMetric): { fill: number; ciStart: number | null; ciEnd: number | null } | null => {
   const value = toFiniteNumber(metric.value);
-  if (value === null) {
+  const domain = metricDomain(metric.name);
+  if (value === null || domain === null) {
     return null;
   }
   const lower = toFiniteNumber(metric.ciLower);
   const upper = toFiniteNumber(metric.ciUpper);
-  const scale = Math.max(
-    Math.abs(value),
-    lower === null ? 0 : Math.abs(lower),
-    upper === null ? 0 : Math.abs(upper),
-    1e-9,
-  );
-  const percent = (raw: number): number => Math.max(0, Math.min(100, (Math.abs(raw) / scale) * 100));
+  const percent = (raw: number): number =>
+    Math.round(Math.max(0, Math.min(100, (Math.abs(raw) / domain) * 100)) * 100) / 100;
   return {
     fill: percent(value),
     ciStart: lower === null ? null : percent(lower),
@@ -710,8 +738,8 @@ const MetricRowView = ({
       css={{
         display: 'grid',
         gridTemplateColumns: detailed
-          ? 'minmax(120px, 1.5fr) minmax(56px, auto) minmax(80px, 1fr) minmax(84px, auto) 44px minmax(0, auto)'
-          : 'minmax(120px, 1.5fr) minmax(56px, auto) minmax(84px, auto) minmax(0, auto)',
+          ? 'minmax(140px, 240px) 76px minmax(60px, 120px) 96px 48px minmax(0, auto)'
+          : 'minmax(140px, 240px) 76px 96px minmax(0, auto)',
         alignItems: 'center',
         columnGap: theme.spacing.sm,
         rowGap: theme.spacing.xs,
