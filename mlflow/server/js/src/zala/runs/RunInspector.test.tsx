@@ -6,7 +6,7 @@
  */
 import { jest, describe, it, expect, beforeEach } from '@jest/globals';
 import type { ComponentProps } from 'react';
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithIntl } from '@mlflow/mlflow/src/common/utils/TestUtils.react18';
 import { DesignSystemProvider } from '@databricks/design-system';
@@ -16,14 +16,18 @@ import type { RunMetric, RunRow } from './RunInspector';
 import {
   MIN_N,
   RunInspector,
+  formatMetricValue,
   groupMetricsBySection,
   isMetricVisible,
   mergeMetrics,
+  metricCiText,
   metricValueText,
   metricsFromReport,
+  reasonText,
   sectionOfMetric,
   verdictMetrics,
 } from './RunInspector';
+import { toCompareRun } from './compare';
 
 const metric = (overrides: Partial<RunMetric> = {}): RunMetric => ({
   name: 'exact_match',
@@ -104,6 +108,12 @@ const renderInspector = (overrides: Partial<ComponentProps<typeof RunInspector>>
 const sectionTitles = (): string[] =>
   Array.from(document.querySelectorAll<HTMLElement>('[data-component-id="zala.run.inspector.section"]')).map(
     (node) => node.querySelector('h5')?.textContent ?? '',
+  );
+
+/** Текст строк метрик (не вердикт-карточек) — для проверок скрытия. */
+const metricRowTexts = (): string[] =>
+  Array.from(document.querySelectorAll<HTMLElement>('[data-component-id="zala.run.inspector.metric"]')).map(
+    (node) => node.textContent ?? '',
   );
 
 describe('RunInspector — раскладка секций', () => {
@@ -188,6 +198,7 @@ describe('RunInspector — раскладка секций', () => {
       ciUpper: 0.7,
       n: 40,
       status: 'ok',
+      reason: null,
     });
     expect(merged[0].value).toBe(0.7);
   });
@@ -287,6 +298,7 @@ describe('RunInspector — состояния экрана', () => {
         metric({ name: 'inspect.tokens.total_tokens', value: 1234, ciLower: null, ciUpper: null, n: null }),
       ],
     });
+    await userEvent.click(await screen.findByText('Метрики'));
     expect(await screen.findByText('Inspect')).toBeTruthy();
     expect(sectionTitles()).toEqual(['Inspect']);
   });
@@ -299,10 +311,11 @@ describe('RunInspector — состояния экрана', () => {
         metric({ name: 'latency_p50_bucket_0_50k', value: 1.4 }),
       ],
     });
-    // Разрез виден и в вердикт-полосе, и строкой секции — обе поверхности.
-    expect((await screen.findAllByText('exact_match.task_type.factuality')).length).toBeGreaterThan(0);
-    expect(screen.getAllByText('latency_p50_bucket_0_50k').length).toBeGreaterThan(0);
-    expect(sectionTitles()).toEqual(['Качество ответа', 'Производительность']);
+    await userEvent.click(await screen.findByText('Метрики'));
+    await userEvent.click(await screen.findByText('Разрезы'));
+    await waitFor(() => expect(sectionTitles()).toEqual(['Качество ответа', 'Производительность']));
+    expect(metricRowTexts().some((text) => text.includes('exact_match.task_type.factuality'))).toBe(true);
+    expect(metricRowTexts().some((text) => text.includes('latency_p50_bucket_0_50k'))).toBe(true);
   });
 
   it('E9: идущий прогон — метрики предварительные и действие «Открыть прогресс»', async () => {
@@ -331,12 +344,162 @@ describe('RunInspector — состояния экрана', () => {
     expect(screen.queryByText('Составной прогон')).toBeNull();
   });
 
-  it('сэмплы: показываются 20 последних и «Открыть все»', async () => {
+  it('сэмплы: на «Обзоре» 10 последних и «Открыть все»', async () => {
     const samples = Array.from({ length: 25 }, (_, index) => sample(index));
     renderInspector({ loadSamples: async () => samples });
-    expect(await screen.findByText('20 из 25')).toBeTruthy();
-    expect(screen.queryByText('вопрос 0')).toBeNull();
+    expect(await screen.findByText('10 из 25')).toBeTruthy();
+    expect(screen.queryByText('вопрос 14')).toBeNull();
     expect(screen.getByText('вопрос 24')).toBeTruthy();
     expect(screen.getByText('Открыть все')).toBeTruthy();
+  });
+});
+
+describe('RunInspector — причина статуса (E29)', () => {
+  it('E29: no_solved_samples → «нет решённых задач», а не шаблон с n', () => {
+    const text = metricValueText(
+      metric({
+        value: null,
+        ciLower: null,
+        ciUpper: null,
+        n: 50,
+        status: 'insufficient_data',
+        reason: 'no_solved_samples',
+      }),
+    );
+    expect(text).toBe('нет решённых задач');
+  });
+
+  it('E29: no_tool_calls и n=3 < min_n=5', () => {
+    expect(reasonText('no_tool_calls')).toBe('нет вызовов инструментов');
+    expect(reasonText('n=3 < min_n=5')).toBe(`мало данных: 3 из ${MIN_N}`);
+    expect(reasonText('unknown_reason')).toBe('unknown_reason');
+    expect(reasonText(null)).toBeNull();
+  });
+
+  it('E29: без причины — прежний шаблон с n', () => {
+    expect(
+      metricValueText(metric({ value: null, ciLower: null, ciUpper: null, n: 3, status: 'insufficient_data' })),
+    ).toBe(`мало данных: 3 из ${MIN_N}`);
+  });
+
+  it('E29: reason читается из artifact metrics.json', () => {
+    const parsed = metricsFromReport({
+      metrics: [{ name: 'pass_at_k', value: null, n: 50, status: 'insufficient_data', reason: 'no_solved_samples' }],
+    });
+    expect(parsed[0]?.reason).toBe('no_solved_samples');
+    expect(metricValueText(parsed[0] as RunMetric)).toBe('нет решённых задач');
+  });
+
+  it('E29: reason читается из тега zala.metric.<name>.reason', () => {
+    const parsed = toCompareRun({
+      runId: 'run-0001-aaaa',
+      metrics: { 'zala.metric.pass_at_k': 0 },
+      tags: {
+        'zala.metric.pass_at_k.status': 'insufficient_data',
+        'zala.metric.pass_at_k.n': '50',
+        'zala.metric.pass_at_k.reason': 'no_solved_samples',
+      },
+    });
+    expect(parsed.metrics[0]?.reason).toBe('no_solved_samples');
+  });
+
+  it('E29: строка метрики печатает причину вместо шаблона', async () => {
+    renderInspector({
+      loadMetrics: async () => [
+        metric({
+          name: 'pass_at_k',
+          value: null,
+          ciLower: null,
+          ciUpper: null,
+          n: 50,
+          status: 'insufficient_data',
+          reason: 'no_solved_samples',
+        }),
+      ],
+    });
+    expect((await screen.findAllByText('нет решённых задач')).length).toBeGreaterThan(0);
+    expect(screen.queryByText(`мало данных: 50 из ${MIN_N}`)).toBeNull();
+  });
+});
+
+describe('RunInspector — числа и CI (D2)', () => {
+  it('D2: 2 знака при |v| < 1, иначе 1 знак', () => {
+    expect(formatMetricValue(0.13333333333333333)).toBe('0.13');
+    expect(formatMetricValue(0.6)).toBe('0.60');
+    expect(formatMetricValue(7.456)).toBe('7.5');
+    expect(formatMetricValue(1)).toBe('1.0');
+    expect(formatMetricValue('NaN')).toBe('');
+  });
+
+  it('D2: CI текстом 0.13–0.60', () => {
+    expect(metricCiText(metric({ ciLower: 0.13333333333333333, ciUpper: 0.6 }))).toBe('0.13–0.60');
+  });
+
+  it('D2: в строке метрики есть полоса и CI', async () => {
+    renderInspector({
+      loadMetrics: async () => [
+        metric({ name: 'exact_match', value: 0.13333333333333333, ciLower: 0.13333333333333333, ciUpper: 0.6 }),
+      ],
+    });
+    await userEvent.click(await screen.findByText('Метрики'));
+    await waitFor(() => expect(metricRowTexts().some((text) => text.includes('CI 0.13–0.60'))).toBe(true));
+    expect(document.querySelectorAll('[data-component-id="zala.run.inspector.metric.bar"]').length).toBeGreaterThan(0);
+  });
+});
+
+describe('RunInspector — скрытие нулей (E30)', () => {
+  it('E30: по умолчанию нулевая метрика не рисуется, после выключения — рисуется', async () => {
+    renderInspector({
+      loadMetrics: async () => [
+        metric({ name: 'exact_match', value: 0, ciLower: 0, ciUpper: 0 }),
+        metric({ name: 'pass_at_k', value: 0.4 }),
+      ],
+    });
+    await userEvent.click(await screen.findByText('Метрики'));
+    await screen.findByText('Скрыть нулевые');
+    await waitFor(() => expect(metricRowTexts().some((text) => text.includes('pass_at_k'))).toBe(true));
+    expect(metricRowTexts().some((text) => text.includes('exact_match'))).toBe(false);
+
+    await userEvent.click(screen.getByText('Скрыть нулевые'));
+    await waitFor(() => expect(metricRowTexts().some((text) => text.includes('exact_match'))).toBe(true));
+  });
+});
+
+describe('RunInspector — вкладки (D6)', () => {
+  it('D6: «Обзор» — качество ответа и судья, «Все метрики» ведёт на полный список', async () => {
+    renderInspector({
+      loadMetrics: async () => [
+        metric({ name: 'exact_match' }),
+        metric({ name: 'judge_score', value: 7.5 }),
+        metric({ name: 'latency_p50', value: 1.2 }),
+      ],
+    });
+    await screen.findByText('Качество ответа');
+    await waitFor(() => expect(sectionTitles()).toEqual(['Качество ответа', 'Судья']));
+    expect(screen.getByText('Все метрики')).toBeTruthy();
+
+    await userEvent.click(screen.getByText('Все метрики'));
+    await waitFor(() => expect(sectionTitles()).toEqual(['Качество ответа', 'Судья', 'Производительность']));
+    expect(screen.getByText('Скрыть нулевые')).toBeTruthy();
+    expect(screen.getByText('Разрезы')).toBeTruthy();
+  });
+});
+
+describe('RunInspector — разрезы (D10)', () => {
+  it('D10: разрезы свёрнуты по умолчанию и раскрываются переключателем', async () => {
+    renderInspector({
+      loadMetrics: async () => [
+        metric({ name: 'exact_match' }),
+        metric({ name: 'exact_match.task_type.factuality', value: 0.4 }),
+      ],
+    });
+    await userEvent.click(await screen.findByText('Метрики'));
+    await screen.findByText('Разрезы');
+    await waitFor(() => expect(metricRowTexts().some((text) => text.includes('task_type'))).toBe(false));
+
+    await userEvent.click(screen.getByText('Разрезы'));
+    await waitFor(() =>
+      expect(metricRowTexts().some((text) => text.includes('exact_match.task_type.factuality'))).toBe(true),
+    );
   });
 });
