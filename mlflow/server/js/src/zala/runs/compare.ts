@@ -69,6 +69,12 @@ const JUDGE_PREFIX = 'zala.judge.';
 /** Префикс метрик производительности (`runner/perf.py`). */
 const PERF_PREFIX = 'zala.perf.';
 
+/** Префикс метрик Inspect — имя остаётся с префиксом (§3.1). */
+const INSPECT_PREFIX = 'inspect.';
+
+/** Per-sample шум Inspect (`inspect.sample.<uuid>.*`) — не агрегат прогона. */
+const INSPECT_SAMPLE_PREFIX = 'inspect.sample.';
+
 /** Суффикс нижней границы CI. */
 const CI_LOWER = '.ci_lower';
 
@@ -78,10 +84,10 @@ const CI_UPPER = '.ci_upper';
 /** Суффикс статуса метрики (живёт в тегах, не в метриках). */
 const STATUS_SUFFIX = '.status';
 
-/** Маркер разбивки по каналам — такие ключи не отдельные метрики. */
+/** Маркер разбивки по каналам: разрез — отдельная строка своей секции. */
 const TASK_TYPE_MARKER = '.task_type.';
 
-/** Маркер bucket-разбивки `zala.perf.*` — служебная гистограмма, не метрика. */
+/** Маркер bucket-разбивки `zala.perf.*` — разрез по размеру контекста. */
 const BUCKET_MARKER = '_bucket_';
 
 /** Статус «всё хорошо»: пустой статус старых прогонов считаем нормальным. */
@@ -98,6 +104,7 @@ export const SECTION_ORDER = [
   'Задача',
   'Производительность',
   'Стоимость',
+  'Inspect',
   OTHER_SECTION,
 ] as const;
 
@@ -107,8 +114,9 @@ const SECTION_PATTERNS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['Судья', ['judge_score', 'judge_*', 'judge_single.*', 'judge_pairwise.*']],
   ['Траектория', ['tool_call_accuracy', 'steps_median', 'steps_p95', 'redundant_calls']],
   ['Задача', ['task_completion_rate', 'solved*']],
-  ['Производительность', ['latency_*', 'tokens_*', 'retry_rate', 'queue_wait_s']],
+  ['Производительность', ['latency_*', 'tokens_*', 'retry_rate', 'queue_wait_s', 'calls_total', 'tokens_per_sec']],
   ['Стоимость', ['cost_per_solved_task', 'chain_cost']],
+  ['Inspect', ['inspect.*']],
 ];
 
 /** Порядок метрик внутри секции — зеркало `default_registry().names`. */
@@ -129,10 +137,19 @@ const METRIC_ORDER: readonly string[] = [
 ];
 
 /** Порядок выбора ключевой метрики вердикта (§3.1). */
-const KEY_METRIC_ORDER: readonly string[] = ['pass_at_k', 'task_completion_rate', 'judge_score'];
+const KEY_METRIC_ORDER: readonly string[] = [
+  'pass_at_k',
+  'task_completion_rate',
+  'judge_score',
+  'scorer_accuracy',
+  'compile_rate',
+];
 
-/** Секция, из которой берётся ключевая метрика, если первых трёх нет. */
+/** Секция, из которой берётся ключевая метрика, если списка выше не хватило. */
 const QUALITY_SECTION = 'Качество ответа';
+
+/** Общая метрика, а не метрика задачи: в фолбэке она последняя (§3.1, п.112). */
+const EXACT_MATCH = 'exact_match';
 
 /** Сколько прогонов помещается в лоток (§3.7). */
 export const MAX_TRAY_RUNS = 3;
@@ -271,15 +288,34 @@ export const stripMetricPrefix = (name: string): string => {
   return trimmed;
 };
 
-/** Служебная bucket-метрика (`latency_p50_bucket_0_50k`) — не строка экрана. */
+/** Ключ относится к метрикам прогона: наши префиксы или `inspect.*`. */
+const isRunMetricKey = (key: string): boolean =>
+  key.startsWith(METRIC_PREFIX) ||
+  key.startsWith(JUDGE_PREFIX) ||
+  key.startsWith(PERF_PREFIX) ||
+  key.startsWith(INSPECT_PREFIX);
+
+/** Bucket-разрез (`latency_p50_bucket_0_50k`) — отдельная строка, не базовая метрика. */
 export const isBucketMetric = (name: string): boolean => stripMetricPrefix(name).includes(BUCKET_MARKER);
+
+/**
+ * Базовое имя метрики: срез разреза `.task_type.<channel>` / `_bucket_*`.
+ *
+ * Разрез — отдельная строка экрана, но секция и направление у него те же,
+ * что у базовой метрики (§3.1): иначе он уезжает в «Прочее» и теряет цвет.
+ */
+export const baseMetricName = (metricName: string): string => {
+  const name = stripMetricPrefix(metricName);
+  const cuts = [name.indexOf(TASK_TYPE_MARKER), name.indexOf(BUCKET_MARKER)].filter((index) => index >= 0);
+  return cuts.length === 0 ? name : name.slice(0, Math.min(...cuts));
+};
 
 const matchesPattern = (name: string, pattern: string): boolean =>
   pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern;
 
 /** Секция метрики по §3.1; незнакомая — «Прочее». */
 export const sectionOfMetric = (metricName: string): string => {
-  const name = stripMetricPrefix(metricName);
+  const name = baseMetricName(metricName);
   for (const [section, patterns] of SECTION_PATTERNS) {
     if (patterns.some((pattern) => matchesPattern(name, pattern))) {
       return section;
@@ -290,7 +326,7 @@ export const sectionOfMetric = (metricName: string): string => {
 
 /** Направление метрики по имени; незнакомое имя — `none` (E19). */
 export const directionOf = (metricName: string): MetricDirection =>
-  (METRIC_DIRECTION as Record<string, MetricDirection>)[stripMetricPrefix(metricName)] ?? 'none';
+  (METRIC_DIRECTION as Record<string, MetricDirection>)[baseMetricName(metricName)] ?? 'none';
 
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
@@ -540,7 +576,11 @@ const pickKeyRow = (rows: CompareRowData[]): CompareRowData | null => {
       return row;
     }
   }
-  const quality = rows.find((row) => row.section === QUALITY_SECTION && isUsableForVerdict(row));
+  // `exact_match` — общая метрика, а не метрика задачи (GOTCHAS п.112):
+  // в фолбэке по «Качеству ответа» она последняя, после любых других.
+  const quality = rows.find(
+    (row) => row.section === QUALITY_SECTION && baseMetricName(row.name) !== EXACT_MATCH && isUsableForVerdict(row),
+  );
   if (quality) {
     return quality;
   }
@@ -617,12 +657,15 @@ const readStamp = (tags: Record<string, string>): CompareStamp => ({
 /**
  * Приводит сырой прогон MLflow к `CompareRun`.
  *
- * Метрики — плоские ключи `zala.metric.<name>`, `zala.judge.<name>` и
- * `zala.perf.<name>` с суффиксами `.ci_lower` / `.ci_upper`; статус и
- * причина живут в тегах (`<key>.status`, `<key>.n`, `<key>.reason`).
- * Разбивка по каналам (`<key>.task_type.<channel>`) отдельными метриками не
- * считается. Метрика без значения и CI (кроме `insufficient_data`) в
- * результат не попадает — §3.1 «никаких прочерков».
+ * Метрики — плоские ключи `zala.metric.<name>`, `zala.judge.<name>`,
+ * `zala.perf.<name>` и `inspect.<name>` с суффиксами `.ci_lower` /
+ * `.ci_upper`; статус и причина живут в тегах (`<key>.status`, `<key>.n`,
+ * `<key>.reason`). Имя `inspect.*` сохраняется с префиксом.
+ *
+ * Разрезы `.task_type.<channel>` и `_bucket_*` — отдельные метрики своей
+ * секции (§3.1), а не служебные ключи. Скрывается только per-sample шум
+ * `inspect.sample.<uuid>.*`. Метрика без значения и CI (кроме
+ * `insufficient_data`) в результат не попадает — §3.1 «никаких прочерков».
  */
 export const toCompareRun = (raw: RawRunLike): CompareRun => {
   const metrics = new Map<string, CompareMetric>();
@@ -638,11 +681,11 @@ export const toCompareRun = (raw: RawRunLike): CompareRun => {
 
   const rawMetrics = raw.metrics ?? {};
   Object.entries(rawMetrics).forEach(([key, value]) => {
-    if (!key.startsWith(METRIC_PREFIX) && !key.startsWith(JUDGE_PREFIX) && !key.startsWith(PERF_PREFIX)) {
+    if (!isRunMetricKey(key)) {
       return;
     }
     const rest = stripMetricPrefix(key);
-    if (!rest || rest.includes(TASK_TYPE_MARKER) || rest.includes(BUCKET_MARKER)) {
+    if (!rest || rest.startsWith(INSPECT_SAMPLE_PREFIX)) {
       return;
     }
     if (rest.endsWith(CI_LOWER)) {
@@ -658,11 +701,11 @@ export const toCompareRun = (raw: RawRunLike): CompareRun => {
 
   const rawTags = raw.tags ?? {};
   Object.entries(rawTags).forEach(([key, value]) => {
-    if (!key.startsWith(METRIC_PREFIX) && !key.startsWith(JUDGE_PREFIX) && !key.startsWith(PERF_PREFIX)) {
+    if (!isRunMetricKey(key)) {
       return;
     }
     const rest = stripMetricPrefix(key);
-    if (!rest || rest.includes(TASK_TYPE_MARKER) || rest.includes(BUCKET_MARKER)) {
+    if (!rest || rest.startsWith(INSPECT_SAMPLE_PREFIX)) {
       return;
     }
     if (rest.endsWith(STATUS_SUFFIX)) {

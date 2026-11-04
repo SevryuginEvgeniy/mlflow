@@ -371,6 +371,22 @@ describe('verdict (E5, E7, E9, E20, E21)', () => {
     const b = run({ metrics: [metric('exact_match', 0.7, 0.6, 0.8)] });
     expect(verdict(a, b).kind).toBe('no_data');
   });
+
+  it('E27: при scorer_accuracy и exact_match ключевая — scorer_accuracy', () => {
+    const a = run({
+      metrics: [metric('exact_match', 0.4, 0.3, 0.45), metric('scorer_accuracy', 0.5, 0.4, 0.55)],
+    });
+    const b = run({
+      metrics: [metric('exact_match', 0.7, 0.6, 0.8), metric('scorer_accuracy', 0.8, 0.7, 0.9)],
+    });
+    expect(verdict(a, b).metric).toBe('scorer_accuracy');
+  });
+
+  it('E27: exact_match — последняя в фолбэке по «Качеству ответа»', () => {
+    const a = run({ metrics: [metric('exact_match', 0.4, 0.3, 0.45), metric('pass_k', 0.5, 0.4, 0.55)] });
+    const b = run({ metrics: [metric('exact_match', 0.7, 0.6, 0.8), metric('pass_k', 0.8, 0.7, 0.9)] });
+    expect(verdict(a, b).metric).toBe('pass_k');
+  });
 });
 
 describe('toCompareRun (разбор сырых метрик MLflow)', () => {
@@ -404,7 +420,7 @@ describe('toCompareRun (разбор сырых метрик MLflow)', () => {
     expect(parsed.metrics.map((item) => item.name)).toEqual(['judge_score']);
   });
 
-  it('разбивка по каналам и служебные теги не становятся метриками', () => {
+  it('E26: разбивка по каналам — отдельная метрика, служебные теги не теряются', () => {
     const parsed = toCompareRun({
       runId: 'r1',
       metrics: {
@@ -414,9 +430,29 @@ describe('toCompareRun (разбор сырых метрик MLflow)', () => {
       },
       tags: { 'zala.metric.pass_at_k.n': '12', 'zala.metric.pass_at_k.reason': 'few samples' },
     });
-    expect(parsed.metrics.map((item) => item.name)).toEqual(['pass_at_k']);
+    expect(parsed.metrics.map((item) => item.name)).toEqual(['pass_at_k', 'pass_at_k.task_type.math']);
     expect(parsed.metrics[0].n).toBe('12');
     expect(parsed.metrics[0].reason).toBe('few samples');
+    expect(parsed.metrics[1].value).toBe(0.9);
+  });
+
+  it('E25: inspect.* сохраняется с префиксом, per-sample шум скрыт', () => {
+    const parsed = toCompareRun({
+      runId: 'r1',
+      metrics: {
+        'inspect.accuracy': 0.72,
+        'inspect.tokens.total_tokens': 1234,
+        'inspect.sample.3f2a9c1e-0000-4000-8000-000000000000.score': 1,
+        'inspect.sample.3f2a9c1e-0000-4000-8000-000000000000.tokens': 42,
+        'zala.metric.pass_at_k': 0.5,
+      },
+    });
+    expect(parsed.metrics.map((item) => item.name)).toEqual([
+      'inspect.accuracy',
+      'inspect.tokens.total_tokens',
+      'pass_at_k',
+    ]);
+    expect(parsed.metrics.find((item) => item.name === 'inspect.accuracy')?.value).toBe(0.72);
   });
 
   it('метрика только со статусом (значения нет) не теряется', () => {
@@ -456,7 +492,7 @@ describe('toCompareRun (разбор сырых метрик MLflow)', () => {
     expect(parsed.metrics.find((item) => item.name === 'latency_p50')?.value).toBe(1.25);
   });
 
-  it('D11: bucket-метрики не становятся строками', () => {
+  it('E26: bucket-разрезы сохраняются отдельными метриками', () => {
     const parsed = toCompareRun({
       runId: 'r1',
       metrics: {
@@ -469,7 +505,12 @@ describe('toCompareRun (разбор сырых метрик MLflow)', () => {
         'zala.perf.calls_total_bucket_300k_plus.status': 'insufficient_data',
       },
     });
-    expect(parsed.metrics.map((item) => item.name)).toEqual(['latency_p50']);
+    expect(parsed.metrics.map((item) => item.name)).toEqual([
+      'calls_total_bucket_300k_plus',
+      'latency_p50',
+      'latency_p50_bucket_0_50k',
+    ]);
+    expect(parsed.metrics.find((item) => item.name === 'latency_p50_bucket_0_50k')?.value).toBe(1.25);
     expect(isBucketMetric('zala.perf.latency_p50_bucket_0_50k')).toBe(true);
     expect(isBucketMetric('latency_p50')).toBe(false);
   });
@@ -574,6 +615,15 @@ describe('sectionOfMetric (§3.1)', () => {
     expect(sectionOfMetric('task_completion_rate')).toBe('Задача');
     expect(sectionOfMetric('latency_p95')).toBe('Производительность');
     expect(sectionOfMetric('cost_per_solved_task')).toBe('Стоимость');
+    expect(sectionOfMetric('inspect.accuracy')).toBe('Inspect');
+    expect(sectionOfMetric('inspect.tokens.total_tokens')).toBe('Inspect');
     expect(sectionOfMetric('brand_new_metric')).toBe('Прочее');
+  });
+
+  it('E26: разрез определяется по базовому имени, а не уезжает в «Прочее»', () => {
+    expect(sectionOfMetric('zala.metric.exact_match.task_type.factuality')).toBe('Качество ответа');
+    expect(sectionOfMetric('zala.perf.latency_p50_bucket_0_50k')).toBe('Производительность');
+    expect(sectionOfMetric('zala.perf.calls_total')).toBe('Производительность');
+    expect(sectionOfMetric('zala.perf.tokens_per_sec')).toBe('Производительность');
   });
 });
