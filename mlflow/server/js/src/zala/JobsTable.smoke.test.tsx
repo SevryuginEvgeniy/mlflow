@@ -47,6 +47,7 @@ const buildProps = (overrides: Partial<JobsTableProps> = {}): JobsTableProps => 
   pageSize: 50,
   selection: [],
   expandedGroups: [],
+  collapsedGroups: [],
   loading: false,
   loadError: null,
   offline: false,
@@ -131,11 +132,13 @@ describe('JobsTable', () => {
     renderTable({
       jobs: [job({ groupId: 'grp-1', status: 'done' }), job({ jobId: 'job-0002-bbbb', groupId: 'grp-1' })],
       total: 2,
+      // Задача `pending` раскрывает группу по умолчанию — сворачиваем вручную.
+      collapsedGroups: ['grp-1'],
     });
     const group = byComponentId('zala.jobs.table.group');
     expect(group.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.getByText(/Составной прогон/)).toBeTruthy();
-    expect(screen.getByText('1 из 2 готово')).toBeTruthy();
+    expect(screen.getByText('Группа')).toBeTruthy();
+    expect(screen.getByText('1/2 готово')).toBeTruthy();
     expect(document.querySelectorAll('[data-component-id="zala.jobs.table.row"]').length).toBe(0);
   });
 
@@ -151,6 +154,83 @@ describe('JobsTable', () => {
     expect(byComponentId('zala.jobs.table.group').getAttribute('aria-expanded')).toBe('true');
     expect(document.querySelectorAll('[data-component-id="zala.jobs.table.row"]').length).toBe(2);
     expect(screen.getByText('boom')).toBeTruthy();
+  });
+
+  it('T-S13: заголовок группы узнаваем без раскрытия — модель, датасеты, время', () => {
+    renderTable({
+      jobs: [
+        job({ groupId: 'grp-94614363', model: 'Kimi-K3.1-Pro', dataset: 'hle', status: 'done' }),
+        job({
+          jobId: 'job-0002-bbbb',
+          groupId: 'grp-94614363',
+          model: 'Kimi-K3.1-Pro',
+          dataset: 'simpleqa_verified',
+          status: 'done',
+        }),
+      ],
+      total: 2,
+      collapsedGroups: ['grp-94614363'],
+    });
+    const group = byComponentId('zala.jobs.table.group');
+    const label = group.textContent ?? '';
+    expect(label).toContain('Kimi-K3.1-Pro');
+    expect(label).toContain('hle');
+    expect(label).toContain('simpleqa_verified');
+    // Заголовок, датасеты и модель — в одной ячейке, время — в колонке «Создан».
+    const cells = [...group.querySelectorAll('[role="cell"]')].map((cell) => cell.textContent ?? '');
+    expect(cells[1]).toContain('Группа');
+    expect(cells[1]).toContain('hle');
+    expect(cells[1]).toContain('Kimi-K3.1-Pro');
+    expect(cells[3]).toMatch(/\d{2}\.\d{2}\.\d{4}\d{2}:\d{2}:\d{2}/);
+    // Полный group_id — в title, чтобы его можно было прочитать без раскрытия.
+    expect(group.querySelector('[title]')?.getAttribute('title')).toContain('grp-94614363');
+  });
+
+  it('T-S14: группа с running раскрыта по умолчанию', () => {
+    renderTable({
+      jobs: [
+        job({ groupId: 'grp-1', status: 'running' }),
+        job({ jobId: 'job-0002-bbbb', groupId: 'grp-1', status: 'done' }),
+      ],
+      total: 2,
+    });
+    expect(byComponentId('zala.jobs.table.group').getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelectorAll('[data-component-id="zala.jobs.table.row"]').length).toBe(2);
+  });
+
+  it('T-S15: старая готовая группа свёрнута по умолчанию', () => {
+    const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    renderTable({
+      jobs: [
+        job({ groupId: 'grp-1', status: 'done', createdAt: old }),
+        job({ jobId: 'job-0002-bbbb', groupId: 'grp-1', status: 'done', createdAt: old }),
+      ],
+      total: 2,
+    });
+    expect(byComponentId('zala.jobs.table.group').getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelectorAll('[data-component-id="zala.jobs.table.row"]').length).toBe(0);
+  });
+
+  it('T-S16: ручное сворачивание перекрывает дефолт свежей группы', () => {
+    const fresh = new Date().toISOString();
+    renderTable({
+      jobs: [job({ groupId: 'grp-1', status: 'running', createdAt: fresh })],
+      total: 1,
+      collapsedGroups: ['grp-1'],
+    });
+    expect(byComponentId('zala.jobs.table.group').getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelectorAll('[data-component-id="zala.jobs.table.row"]').length).toBe(0);
+  });
+
+  it('T-S17: ручное раскрытие перекрывает дефолт старой группы', () => {
+    const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    renderTable({
+      jobs: [job({ groupId: 'grp-1', status: 'done', createdAt: old })],
+      total: 1,
+      expandedGroups: ['grp-1'],
+    });
+    expect(byComponentId('zala.jobs.table.group').getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelectorAll('[data-component-id="zala.jobs.table.row"]').length).toBe(1);
   });
 
   it('T-S8: работа — прогресс, «Остановить», ожидание воркера, partial', () => {
@@ -253,7 +333,8 @@ describe('JobsTable', () => {
       total: 120,
       page: 2,
     });
-    await userEvent.click(screen.getByLabelText(/Раскрыть составной прогон/));
+    // Задачи `pending` — группа раскрыта по умолчанию, кнопка сворачивает.
+    await userEvent.click(screen.getByLabelText(/Свернуть составной прогон/));
     expect(props.onToggleGroup).toHaveBeenCalledWith('grp-1');
     await userEvent.click(byComponentId('zala.jobs.pager.next'));
     expect(props.onPage).toHaveBeenCalledWith(3);
