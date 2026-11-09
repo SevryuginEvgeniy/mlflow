@@ -12,6 +12,7 @@ import { ZalaApiError } from '../../jobsApi';
 import {
   ANY_VALUE,
   DEFAULT_FILTERS,
+  EXPERIMENT_ALL,
   applyFilters,
   buildRunsQuery,
   fetchRuns,
@@ -43,8 +44,15 @@ const VALID_ROW = {
 };
 
 describe('buildRunsQuery: сборка query GET /runs', () => {
-  it('пустые параметры — пустая строка', () => {
-    expect(buildRunsQuery()).toBe('');
+  it('пустые параметры — только experiment=__all__', () => {
+    // Дефолт API — `zalabench`, поэтому UI обязан передавать `__all__` явно (§3.2).
+    expect(buildRunsQuery()).toBe(`experiment=${EXPERIMENT_ALL}`);
+  });
+
+  it('выбранный experiment уходит в query', () => {
+    expect(new URLSearchParams(buildRunsQuery({ experiment: 'Kimi-k3.1_test' })).get('experiment')).toBe(
+      'Kimi-k3.1_test',
+    );
   });
 
   it('пишет только заданные измерения, «любой» не пишет', () => {
@@ -84,9 +92,10 @@ describe('URL-контракт фильтров §3.3', () => {
 
   it('читает все ключи фильтров', () => {
     const filters = filtersFromParams(
-      new URLSearchParams('dataset=hle&model=GLM&status=FINISHED&days=30&q=abc&limit=200'),
+      new URLSearchParams('experiment=Kimi-k3.1_test&dataset=hle&model=GLM&status=FINISHED&days=30&q=abc&limit=200'),
     );
     expect(filters).toEqual({
+      experiment: 'Kimi-k3.1_test',
       dataset: 'hle',
       model: 'GLM',
       status: 'FINISHED',
@@ -94,6 +103,32 @@ describe('URL-контракт фильтров §3.3', () => {
       q: 'abc',
       limit: 200,
     });
+  });
+
+  it('experiment по умолчанию __all__ и в URL не пишется, выбранный — пишется', () => {
+    expect(filtersFromParams(new URLSearchParams()).experiment).toBe(EXPERIMENT_ALL);
+    expect(filtersToParams(DEFAULT_FILTERS)['experiment']).toBeUndefined();
+    expect(filtersToParams({ ...DEFAULT_FILTERS, experiment: 'Kimi-k3.1_test' })['experiment']).toBe('Kimi-k3.1_test');
+  });
+
+  it('hasActiveFilters: выбранный эксперимент — активный фильтр', () => {
+    expect(hasActiveFilters({ ...DEFAULT_FILTERS, experiment: 'Kimi-k3.1_test' })).toBe(true);
+    expect(hasActiveFilters({ ...DEFAULT_FILTERS, experiment: EXPERIMENT_ALL })).toBe(false);
+  });
+
+  it('смена эксперимента сохраняет a и b и пишет experiment', () => {
+    const current = new URLSearchParams('a=run-a&b=run-b');
+    const next = applyFilters(current, { ...DEFAULT_FILTERS, experiment: 'Kimi-k3.1_test' });
+    expect(next.get('experiment')).toBe('Kimi-k3.1_test');
+    expect(next.get('a')).toBe('run-a');
+    expect(next.get('b')).toBe('run-b');
+  });
+
+  it('сброс фильтров убирает experiment из URL', () => {
+    const current = new URLSearchParams('experiment=Kimi-k3.1_test&dataset=hle');
+    const next = applyFilters(current, DEFAULT_FILTERS);
+    expect(next.get('experiment')).toBeNull();
+    expect(next.get('dataset')).toBeNull();
   });
 
   it('неизвестные limit и days откатываются к дефолту', () => {
