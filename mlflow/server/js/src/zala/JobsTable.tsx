@@ -44,8 +44,10 @@ export interface JobsTableProps {
   pageSize: number;
   /** id выбранных задач. */
   selection: string[];
-  /** id раскрытых групп; по умолчанию группа свёрнута. */
+  /** id групп, раскрытых вручную; перекрывает дефолт из данных (спека §5.3). */
   expandedGroups: string[];
+  /** id групп, свёрнутых вручную; перекрывает дефолт из данных (спека §5.3). */
+  collapsedGroups: string[];
   loading: boolean;
   loadError: string | null;
   offline: boolean;
@@ -145,6 +147,75 @@ const formatDateParts = (value: string | null): { date: string; time: string } =
     date: date.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' }),
     time: date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
   };
+};
+
+/** Сколько живёт «свежесть» группы: моложе суток — раскрыта по умолчанию (спека §5.3). */
+const FRESH_GROUP_MS = 24 * 60 * 60 * 1000;
+
+/** Статусы, при которых группа раскрыта по умолчанию (спека §5.3). */
+const ACTIVE_GROUP_STATUSES = ['pending', 'running'] as const;
+
+/** Уникальные непустые значения в порядке появления. */
+const uniqueValues = (values: string[]): string[] => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of values) {
+    if (value && !seen.has(value)) {
+      seen.add(value);
+      result.push(value);
+    }
+  }
+  return result;
+};
+
+/** Самая свежая задача группы — по ней считается время в заголовке. */
+const newestJob = (jobs: ZalaJob[]): ZalaJob =>
+  jobs.reduce((newest, job) => (job.createdAt > newest.createdAt ? job : newest));
+
+/**
+ * Раскрыта ли группа по умолчанию: есть `pending`/`running` задача или
+ * последняя задача моложе суток (спека §5.3). Считается из данных, а не
+ * хранится в состоянии — иначе свежая группа не раскроется после обновления
+ * списка.
+ */
+export const isGroupExpandedByDefault = (jobs: ZalaJob[], now: number = Date.now()): boolean => {
+  if (jobs.some((job) => inList(ACTIVE_GROUP_STATUSES, job.status))) {
+    return true;
+  }
+  if (jobs.length === 0) {
+    return false;
+  }
+  const created = new Date(newestJob(jobs).createdAt).getTime();
+  return Number.isFinite(created) && now - created < FRESH_GROUP_MS;
+};
+
+/**
+ * Части заголовка группы (спека §5.3): модель, датасеты и время самой свежей
+ * задачи. Модели и датасеты — уникальные; в разметке они стоят в тех же
+ * колонках, что у строки задачи, поэтому заголовок читается без раскрытия.
+ */
+const groupParts = (group: JobGroup) => ({
+  models: uniqueValues(group.jobs.map((job) => job.model)),
+  datasets: uniqueValues(group.jobs.map(jobDatasetLabel)),
+  created: formatDateParts(newestJob(group.jobs).createdAt),
+});
+
+/** Заголовок группы одной строкой — для `title` и `aria-label`. */
+const groupLabel = (group: JobGroup): string => {
+  const { models, datasets, created } = groupParts(group);
+  const time = created.time ? `${created.date} ${created.time}` : created.date;
+  return `Составной прогон · ${models.join(', ') || '—'} · ${datasets.join(', ') || '—'} · ${time}`;
+};
+
+/** Раскрыта ли группа: ручное состояние перекрывает дефолт из данных. */
+const isGroupExpanded = (groupId: string, jobs: ZalaJob[], expanded: Set<string>, collapsed: Set<string>): boolean => {
+  if (expanded.has(groupId)) {
+    return true;
+  }
+  if (collapsed.has(groupId)) {
+    return false;
+  }
+  return isGroupExpandedByDefault(jobs);
 };
 
 /** Длительность: finished - started; для running — до текущего момента. */
@@ -257,6 +328,7 @@ export const JobsTable = ({
   pageSize,
   selection,
   expandedGroups,
+  collapsedGroups,
   loading,
   loadError,
   offline,
@@ -281,7 +353,33 @@ export const JobsTable = ({
 }: JobsTableProps) => {
   const t = useTokens();
 
-  const entries = useMemo(() => buildEntries(jobs, expandedGroups), [jobs, expandedGroups]);
+  /**
+   * Итоговое раскрытие групп: ручное состояние перекрывает дефолт из данных.
+   * Считается на рендере, поэтому обновление списка раскрывает свежую группу
+   * без правки состояния.
+   */
+  const expandedGroupIds = useMemo(() => {
+    const expanded = new Set(expandedGroups);
+    const collapsed = new Set(collapsedGroups);
+    const byGroup = new Map<string, ZalaJob[]>();
+    for (const job of jobs) {
+      if (!job.groupId) {
+        continue;
+      }
+      const groupJobs = byGroup.get(job.groupId) ?? [];
+      groupJobs.push(job);
+      byGroup.set(job.groupId, groupJobs);
+    }
+    const ids = new Set<string>();
+    for (const [groupId, groupJobs] of byGroup) {
+      if (isGroupExpanded(groupId, groupJobs, expanded, collapsed)) {
+        ids.add(groupId);
+      }
+    }
+    return ids;
+  }, [jobs, expandedGroups, collapsedGroups]);
+
+  const entries = useMemo(() => buildEntries(jobs, Array.from(expandedGroupIds)), [jobs, expandedGroupIds]);
 
   const selected = useMemo(() => new Set(selection), [selection]);
   const allSelected = jobs.length > 0 && jobs.every((job) => selected.has(job.jobId));
@@ -338,7 +436,7 @@ export const JobsTable = ({
     const created = formatDateParts(job.createdAt);
     // Ф9: задача внутри раскрытой группы — с отступом и направляющей,
     // иначе она читается как одиночная.
-    const nested = Boolean(job.groupId) && expandedGroups.includes(job.groupId as string);
+    const nested = Boolean(job.groupId) && expandedGroupIds.has(job.groupId as string);
     const scheduledDate = job.scheduledAt ? new Date(job.scheduledAt) : null;
     const scheduledLater = job.status === 'pending' && Boolean(scheduledDate && scheduledDate.getTime() > Date.now());
     const scheduledTime = scheduledDate
@@ -540,13 +638,15 @@ export const JobsTable = ({
   };
 
   const renderGroupRow = (group: JobGroup) => {
-    const expanded = expandedGroups.includes(group.groupId);
+    const expanded = expandedGroupIds.has(group.groupId);
     const done = group.jobs.filter((job) => inList(TERMINAL_STATUSES, job.status)).length;
     const groupComplete = done === group.jobs.length && group.jobs.length > 0;
     const groupSelected = group.jobs.every((job) => selected.has(job.jobId));
     const groupPartiallySelected = !groupSelected && group.jobs.some((job) => selected.has(job.jobId));
     const hasActive = group.jobs.some((job) => inList(CANCELLABLE_STATUSES, job.status));
-    const label = shortId(group.groupId);
+    const shortGroupId = shortId(group.groupId);
+    const label = groupLabel(group);
+    const parts = groupParts(group);
     return (
       <div
         key={`group:${group.groupId}`}
@@ -570,48 +670,90 @@ export const JobsTable = ({
             isChecked={groupSelected}
             isDisabled={group.jobs.length === 0}
             onChange={(checked) => group.jobs.forEach((job) => onToggle(job.jobId, checked))}
-            aria-label={`Выбрать все задачи группы ${label}`}
+            aria-label={`Выбрать все задачи группы ${shortGroupId}`}
             dangerouslySetAntdProps={{ indeterminate: groupPartiallySelected }}
           />
         </div>
-        <div role="cell" css={{ flex: 3, minWidth: 0, display: 'flex', alignItems: 'center', gap: t.space.xs }}>
+        {/* Задача, датасеты и модель — одной ячейкой: при открытой панели формы
+            таблица узкая, и в отдельных колонках заголовок не читается. */}
+        <div
+          role="cell"
+          css={{
+            flex: 4.5,
+            minWidth: 150,
+            display: 'flex',
+            alignItems: 'center',
+            gap: t.space.xs,
+            overflow: 'hidden',
+          }}
+        >
           <Button
             componentId="zala.jobs.table.group.toggle"
             type="tertiary"
             aria-expanded={expanded}
-            aria-label={`${expanded ? 'Свернуть' : 'Раскрыть'} составной прогон ${label}`}
+            aria-label={`${expanded ? 'Свернуть' : 'Раскрыть'} составной прогон ${shortGroupId}`}
             icon={expanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
             onClick={() => onToggleGroup(group.groupId)}
           />
           <span
+            title={`${label} · ${group.groupId}`}
             css={{
+              flexShrink: 0,
               fontSize: t.fontSize.body,
               fontWeight: t.fontWeight.bold,
               color: t.color.text,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
             }}
           >
-            Составной прогон {label}
+            Группа
           </span>
-        </div>
-        <div role="cell" css={{ flex: 5.8, minWidth: 0, display: 'flex', alignItems: 'center', gap: t.space.sm }}>
+          {/* Модель — сразу после метки: при узкой таблице обрезаются датасеты,
+              а не то, чем прогон запускали. */}
           <span
             css={{
               flexShrink: 0,
-              fontSize: t.fontSize.caption,
-              color: groupComplete ? t.color.ok : t.color.muted,
+              fontSize: t.fontSize.body,
+              color: t.color.text,
+              whiteSpace: 'nowrap',
             }}
           >
-            {done} из {group.jobs.length} готово
+            {parts.models.join(', ') || '—'}
           </span>
-          <div css={{ flex: 1, minWidth: 40 }}>
-            <ProgressBar value={done} max={group.jobs.length} tone={groupComplete ? 'ok' : 'accent'} />
-          </div>
+          {parts.datasets.map((dataset) => (
+            <span
+              key={dataset}
+              css={{
+                flexShrink: 0,
+                padding: `0 ${t.space.xs}px`,
+                fontSize: t.fontSize.caption,
+                color: t.color.muted,
+                background: t.color.surface2,
+                border: hairline(t.color.border),
+                borderRadius: t.radius,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {dataset}
+            </span>
+          ))}
         </div>
-        <div role="cell" css={{ flex: 2, minWidth: 0 }} />
-        <div role="cell" css={{ flex: 1.6, minWidth: 0, display: 'flex', justifyContent: 'flex-end' }}>
+        <div role="cell" css={{ flex: 1.2, minWidth: 84, display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span css={{ fontSize: t.fontSize.caption, color: groupComplete ? t.color.ok : t.color.muted }}>
+            {done}/{group.jobs.length} готово
+          </span>
+          <ProgressBar value={done} max={group.jobs.length} tone={groupComplete ? 'ok' : 'accent'} />
+        </div>
+        {/* Время — в колонке «Создан», по самой свежей задаче группы. */}
+        <div role="cell" css={{ flex: 1.4, minWidth: 76, display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
+          <span css={{ fontSize: t.fontSize.body, color: t.color.text }}>{parts.created.date}</span>
+          {parts.created.time ? (
+            <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>{parts.created.time}</span>
+          ) : null}
+        </div>
+        <div role="cell" css={{ flex: 1, minWidth: 40 }} />
+        <div role="cell" css={{ flex: 0.7, minWidth: 30 }} />
+        <div role="cell" css={{ flex: 2, minWidth: 40 }} />
+        <div role="cell" css={{ flex: 1.6, minWidth: 110, display: 'flex', justifyContent: 'flex-end' }}>
           <Button
             componentId="zala.jobs.group.cancel"
             onClick={() => onCancelGroup(group.groupId)}
@@ -795,7 +937,7 @@ export const JobsTable = ({
             alignItems: 'center',
             gap: t.space.xs,
             minHeight: 36,
-              padding: `0 ${t.space.sm}px`,
+            padding: `0 ${t.space.sm}px`,
             background: t.color.surface2,
             borderBottom: hairline(t.color.border),
           }}

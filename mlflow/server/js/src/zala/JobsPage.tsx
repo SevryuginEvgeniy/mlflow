@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Input, Spinner, Tag, Typography, useDesignSystemTheme } from '@databricks/design-system';
 
 import { JobComposer, NEW_EXPERIMENT_VALUE } from './JobComposer';
-import { JobsTable } from './JobsTable';
+import { JobsTable, isGroupExpandedByDefault } from './JobsTable';
 import type { ZalaDatasetSummary } from './datasetsApi';
 import { listDatasets } from './datasetsApi';
 import { LONGCTX_DEFAULTS, buildLongctxKnobs, isLongctxSelected } from './longctxKnobs';
@@ -38,6 +38,9 @@ import {
 
 /** Ключ sessionStorage с Bearer-токеном сервиса. */
 const TOKEN_STORAGE_KEY = 'zala.apiToken';
+
+/** Ключ localStorage с ручным раскрытием групп (спека §5.3). */
+const GROUP_STATE_STORAGE_KEY = 'zala.jobs.groupState';
 
 /** Период автообновления очереди, мс. */
 const POLL_INTERVAL_MS = 5000;
@@ -209,6 +212,51 @@ const writeToken = (value: string): void => {
 /** Текст ошибки для показа пользователю. */
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+/**
+ * Ручное раскрытие групп: `true` — раскрыта, `false` — свёрнута. Дефолт из
+ * данных в состоянии не хранится (спека §5.3), иначе свежая группа не
+ * раскроется после обновления списка.
+ */
+type GroupOverrides = Record<string, boolean>;
+
+/**
+ * Читает ручное раскрытие групп из localStorage (может быть недоступен).
+ * Прямой доступ ловится `@databricks/no-direct-storage` — точечный
+ * `eslint-disable`, как у токена ниже.
+ */
+const readGroupOverrides = (): GroupOverrides => {
+  try {
+    // eslint-disable-next-line @databricks/no-direct-storage -- ручное раскрытие групп вне React, как токен ниже
+    const raw = localStorage.getItem(GROUP_STATE_STORAGE_KEY);
+    if (!raw) {
+      return {};
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: GroupOverrides = {};
+    for (const [groupId, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'boolean') {
+        result[groupId] = value;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+};
+
+/** Сохраняет ручное раскрытие групп в localStorage (может быть недоступен). */
+const writeGroupOverrides = (value: GroupOverrides): void => {
+  try {
+    // eslint-disable-next-line @databricks/no-direct-storage -- ручное раскрытие групп вне React, как токен ниже
+    localStorage.setItem(GROUP_STATE_STORAGE_KEY, JSON.stringify(value));
+  } catch {
+    // localStorage недоступен — раскрытие останется только в состоянии страницы.
+  }
+};
+
 export const JobsPage = () => {
   const { theme } = useDesignSystemTheme();
 
@@ -365,9 +413,18 @@ export const JobsPage = () => {
   const [submitError, setSubmitError] = useState<string | null>(null);
   // Ф9 §7: ошибки валидации по полям — считаются перед отправкой.
   const [errors, setErrors] = useState<ValidationErrors>({});
-  // Ф9 §5.4: выделение строк таблицы и раскрытые группы.
+  // Ф9 §5.4: выделение строк таблицы и ручное раскрытие групп (спека §5.3).
   const [selectedJobs, setSelectedJobs] = useState<string[]>([]);
-  const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
+  const [groupOverrides, setGroupOverrides] = useState<GroupOverrides>(readGroupOverrides);
+  // Ручное раскрытие — двумя списками для таблицы; дефолт по данным считается в ней.
+  const expandedGroups = useMemo(
+    () => Object.keys(groupOverrides).filter((groupId) => groupOverrides[groupId]),
+    [groupOverrides],
+  );
+  const collapsedGroups = useMemo(
+    () => Object.keys(groupOverrides).filter((groupId) => !groupOverrides[groupId]),
+    [groupOverrides],
+  );
   const [submitNotice, setSubmitNotice] = useState<string | null>(null);
 
   // Оценка длительности.
@@ -990,12 +1047,21 @@ export const JobsPage = () => {
     setSelectedJobs((prev) => (checked ? [...prev, jobId] : prev.filter((id) => id !== jobId)));
   }, []);
 
-  /** Ф9 §5.3: свернуть/развернуть составной прогон. */
-  const onToggleGroup = useCallback((groupId: string) => {
-    setExpandedGroups((prev) =>
-      prev.includes(groupId) ? prev.filter((id) => id !== groupId) : [...prev, groupId],
-    );
-  }, []);
+  /**
+   * Ф9 §5.3: свернуть/развернуть составной прогон. Текущее состояние — ручное,
+   * а без него дефолт из данных (свежая или идущая группа раскрыта); выбор
+   * переживает перезагрузку.
+   */
+  const onToggleGroup = useCallback(
+    (groupId: string) => {
+      const groupJobs = jobs.filter((job) => job.groupId === groupId);
+      const current = groupId in groupOverrides ? groupOverrides[groupId] : isGroupExpandedByDefault(groupJobs);
+      const next = { ...groupOverrides, [groupId]: !current };
+      setGroupOverrides(next);
+      writeGroupOverrides(next);
+    },
+    [jobs, groupOverrides],
+  );
 
   const onSelectAll = useCallback(
     (checked: boolean) => {
@@ -1247,6 +1313,7 @@ export const JobsPage = () => {
             pageSize={pageSize}
             selection={selectedJobs}
             expandedGroups={expandedGroups}
+            collapsedGroups={collapsedGroups}
             loading={isLoading}
             loadError={loadError?.message ?? null}
             offline={Boolean(loadError?.offline)}
