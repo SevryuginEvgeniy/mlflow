@@ -33,6 +33,16 @@ export const stampDiffFields = (base: NXStamp | null | undefined, other: NXStamp
   );
 };
 
+/**
+ * Подпись чипа несравнимости (§3.5): длинный перечень полей сокращается до
+ * `≠ N полей`, иначе чип выдавливает метрику и время за пояс списка. Полный
+ * перечень всегда уходит в `title`.
+ */
+export const stampDiffChip = (fields: string[]): { label: string; title: string } => ({
+  label: fields.length > 2 ? `≠ ${fields.length} полей` : `≠ ${fields.join(', ')}`,
+  title: fields.join(', '),
+});
+
 /** Ключевая метрика строки: `null` — метрики нет, прочерк не рисуем (§3.1). */
 export const formatMetric = (value: number | null): string | null => {
   if (value === null || !Number.isFinite(value)) {
@@ -122,6 +132,7 @@ export const RunRow = ({
   // (латентность, стоимость) рост — хуже, и зелёным он быть не должен.
   const deltaTone = rowDeltaTone(directionOf(run.key_metric_name ?? ''), delta);
   const diffFields = base && base.run_id !== run.run_id ? stampDiffFields(base.stamp, run.stamp) : [];
+  const diffChip = stampDiffChip(diffFields);
   const isSelected = isInTray || base?.run_id === run.run_id;
 
   return (
@@ -160,7 +171,7 @@ export const RunRow = ({
     >
       <div
         data-component-id="zala.runs.row.compare"
-        css={{ display: 'flex', alignItems: 'center', width: 20, opacity: trayNonEmpty || isInTray ? 1 : 0 }}
+        css={{ display: 'flex', alignItems: 'center', flex: '0 0 20px', opacity: trayNonEmpty || isInTray ? 1 : 0 }}
         onClick={(event) => event.stopPropagation()}
       >
         <Checkbox
@@ -191,13 +202,13 @@ export const RunRow = ({
         }}
       />
 
-      <div css={{ flex: '1 1 auto', minWidth: 0 }}>
+      <div css={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden' }}>
         <div css={{ display: 'flex', alignItems: 'baseline', gap: theme.spacing.xs, minWidth: 0 }}>
           <span
-            css={{
-              fontSize: 12,
-              fontWeight: 600,
-              color: theme.colors.textPrimary,
+            css={{ fontSize: 12, fontWeight: 600, color: theme.colors.textPrimary }}
+            style={{
+              flex: '0 1 auto',
+              minWidth: 0,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -214,7 +225,13 @@ export const RunRow = ({
           <Typography.Text
             color="secondary"
             size="sm"
-            css={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+            style={{
+              flex: '0 1 auto',
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
           >
             {run.run_name}
           </Typography.Text>
@@ -253,13 +270,13 @@ export const RunRow = ({
       )}
 
       {diffFields.length > 0 && (
-        <Tag componentId="zala.runs.row.incomparable" color="lemon" title={diffFields.join(', ')}>
-          ≠ {diffFields.join(', ')}
+        <Tag componentId="zala.runs.row.incomparable" color="lemon" title={diffChip.title} style={{ flex: '0 0 auto' }}>
+          {diffChip.label}
         </Tag>
       )}
 
       {run.group_id && (
-        <Tag componentId="zala.runs.row.group" color="indigo">
+        <Tag componentId="zala.runs.row.group" color="indigo" style={{ flex: '0 0 auto' }}>
           группа
         </Tag>
       )}
@@ -273,6 +290,7 @@ export const RunRow = ({
             onOpenDetails(run);
           }}
           css={{
+            flex: '0 0 auto',
             border: 'none',
             background: 'none',
             padding: 0,
