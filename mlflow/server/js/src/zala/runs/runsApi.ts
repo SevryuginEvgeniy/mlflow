@@ -13,6 +13,15 @@ import { ZalaApiError, getApiBase } from '../jobsApi';
 /** Значение «любой» для измерений фасетов (совпадает с API, §3.2). */
 export const ANY_VALUE = '__any__';
 
+/**
+ * Значение `experiment`, означающее «все эксперименты» (§3.2).
+ *
+ * Литерал сервера (`routes_runs.py:84`, `ALL_EXPERIMENTS`). Дефолт API —
+ * `zalabench`, поэтому UI обязан передавать значение явно: иначе прогоны
+ * из других экспериментов на экран не попадают.
+ */
+export const EXPERIMENT_ALL = '__all__';
+
 /** Допустимые размеры страницы (§3.2). */
 export const RUNS_PAGE_LIMITS = [50, 100, 200] as const;
 
@@ -86,6 +95,7 @@ export interface RunsQuery {
 
 /** Состояние фильтров экрана — ровно ключи URL-контракта §3.3. */
 export interface RunsFilters {
+  experiment: string;
   dataset: string;
   model: string;
   status: string;
@@ -94,8 +104,9 @@ export interface RunsFilters {
   limit: RunsLimit;
 }
 
-/** Фильтры по умолчанию: ничего не выбрано, окно «всё», страница 100. */
+/** Фильтры по умолчанию: все эксперименты, ничего не выбрано, окно «всё», страница 100. */
 export const DEFAULT_FILTERS: RunsFilters = {
+  experiment: EXPERIMENT_ALL,
   dataset: ANY_VALUE,
   model: ANY_VALUE,
   status: ANY_VALUE,
@@ -105,7 +116,7 @@ export const DEFAULT_FILTERS: RunsFilters = {
 };
 
 /** Ключи URL, принадлежащие фильтрам (остальные — `a`, `b` — не трогаем). */
-const FILTER_KEYS = ['dataset', 'model', 'status', 'days', 'q', 'limit'] as const;
+const FILTER_KEYS = ['experiment', 'dataset', 'model', 'status', 'days', 'q', 'limit'] as const;
 
 const isLimit = (value: number): value is RunsLimit => (RUNS_PAGE_LIMITS as readonly number[]).includes(value);
 
@@ -117,6 +128,7 @@ export const filtersFromParams = (params: URLSearchParams): RunsFilters => {
   const rawLimit = Number(params.get('limit'));
   const rawDays = params.get('days');
   return {
+    experiment: params.get('experiment') || EXPERIMENT_ALL,
     dataset: params.get('dataset') || ANY_VALUE,
     model: params.get('model') || ANY_VALUE,
     status: params.get('status') || ANY_VALUE,
@@ -129,6 +141,9 @@ export const filtersFromParams = (params: URLSearchParams): RunsFilters => {
 /** Пишет фильтры в query: пустые значения не пишем, `limit` — только не дефолт. */
 export const filtersToParams = (filters: RunsFilters): Record<string, string> => {
   const result: Record<string, string> = {};
+  if (filters.experiment !== EXPERIMENT_ALL) {
+    result['experiment'] = filters.experiment;
+  }
   if (filters.dataset !== ANY_VALUE) {
     result['dataset'] = filters.dataset;
   }
@@ -171,18 +186,22 @@ export const applyFilters = (current: URLSearchParams, filters: RunsFilters): UR
 
 /** Есть ли хоть один активный фильтр (для E2 «Сбросить фильтры»). */
 export const hasActiveFilters = (filters: RunsFilters): boolean =>
+  filters.experiment !== EXPERIMENT_ALL ||
   filters.dataset !== ANY_VALUE ||
   filters.model !== ANY_VALUE ||
   filters.status !== ANY_VALUE ||
   filters.days !== 'all' ||
   filters.q.trim().length > 0;
 
-/** Сборка query `GET /runs` (§3.2). Значения кодирует `URLSearchParams`. */
+/**
+ * Сборка query `GET /runs` (§3.2). Значения кодирует `URLSearchParams`.
+ *
+ * `experiment` пишется всегда: дефолт API — `zalabench`, и без явного
+ * значения страница молча показывает один эксперимент (§3.2).
+ */
 export const buildRunsQuery = (query: RunsQuery = {}): string => {
   const params = new URLSearchParams();
-  if (query.experiment) {
-    params.set('experiment', query.experiment);
-  }
+  params.set('experiment', query.experiment || EXPERIMENT_ALL);
   if (query.dataset && query.dataset !== ANY_VALUE) {
     params.set('dataset', query.dataset);
   }

@@ -34,11 +34,12 @@ import {
 
 import { getAjaxUrl } from '../../common/utils/FetchUtils';
 import { useSearchParams } from '../../common/utils/RoutingUtils';
-import { ZalaApiError } from '../jobsApi';
+import { ZalaApiError, listExperiments } from '../jobsApi';
 import type { FacetItem, RunRowData, RunsDays, RunsFilters, RunsLimit, RunsPageData } from './runsApi';
 import {
   ANY_VALUE,
   DEFAULT_FILTERS,
+  EXPERIMENT_ALL,
   RUNS_PAGE_LIMITS,
   applyFilters,
   fetchRun,
@@ -103,14 +104,21 @@ const toLoadError = (error: unknown): LoadError => ({
   message: errorText(error),
 });
 
-/** Варианты селекта: фасет + текущее значение, даже если оно выпало из фасета. */
-const facetOptions = (items: FacetItem[] | undefined, current: string): string[] => {
-  const names = (items ?? []).map((item) => item.name);
-  if (current !== ANY_VALUE && !names.includes(current)) {
-    names.unshift(current);
+/** Варианты селекта: список + текущее значение, даже если оно выпало из списка. */
+const withCurrent = (names: string[], current: string, anyValue: string): string[] => {
+  if (current !== anyValue && !names.includes(current)) {
+    return [current, ...names];
   }
   return names;
 };
+
+/** Варианты селекта: фасет + текущее значение, даже если оно выпало из фасета. */
+const facetOptions = (items: FacetItem[] | undefined, current: string): string[] =>
+  withCurrent(
+    (items ?? []).map((item) => item.name),
+    current,
+    ANY_VALUE,
+  );
 
 /**
  * Читает токен из sessionStorage — тот же ключ, что у планировщика.
@@ -288,6 +296,27 @@ export const RunsPage = (): JSX.Element => {
   const [notice, setNotice] = useState<string | null>(null);
   const [view, setView] = useState<'list' | 'matrix'>('list');
   const [apiToken] = useState<string>(() => readToken());
+  const [experiments, setExperiments] = useState<string[]>([]);
+
+  /**
+   * Список экспериментов для селекта — публичный `GET /experiments` (§3.2).
+   *
+   * Недоступный сервис страницу не роняет: в селекте остаются «все» и
+   * текущее значение, а список прогонов показывает свою ошибку.
+   */
+  useEffect(() => {
+    let alive = true;
+    listExperiments()
+      .then((list) => {
+        if (alive) {
+          setExperiments(list.map((item) => item.name));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Метрики прогонов для листа сравнения и матрицы (§3.7, §3.11).
   const [rawRuns, setRawRuns] = useState<Record<string, CompareRun>>({});
@@ -632,6 +661,24 @@ export const RunsPage = (): JSX.Element => {
             marginTop: theme.spacing.sm,
           }}
         >
+          <div>
+            <Typography.Text color="secondary" size="sm" css={{ display: 'block' }}>
+              Эксперимент
+            </Typography.Text>
+            <SimpleSelect
+              id="zala-runs-experiment"
+              componentId="zala.runs.toolbar.experiment"
+              value={filters.experiment}
+              onChange={({ target }) => updateFilters({ experiment: target.value })}
+            >
+              <SimpleSelectOption value={EXPERIMENT_ALL}>все</SimpleSelectOption>
+              {withCurrent(experiments, filters.experiment, EXPERIMENT_ALL).map((name) => (
+                <SimpleSelectOption key={name} value={name}>
+                  {name}
+                </SimpleSelectOption>
+              ))}
+            </SimpleSelect>
+          </div>
           <div css={{ flex: '1 1 220px', minWidth: 160 }}>
             <Input
               componentId="zala.runs.toolbar.search"

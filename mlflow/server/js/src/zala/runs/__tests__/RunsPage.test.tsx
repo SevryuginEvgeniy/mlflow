@@ -10,10 +10,11 @@
 
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { renderWithIntl } from '@mlflow/mlflow/src/common/utils/TestUtils.react18';
 import { DesignSystemProvider } from '@databricks/design-system';
 
-import { ZalaApiError } from '../../jobsApi';
+import { ZalaApiError, listExperiments } from '../../jobsApi';
 import type { RunRowData, RunsPageData } from '../runsApi';
 import { fetchRun, fetchRuns } from '../runsApi';
 import RunsPage from '../RunsPage';
@@ -24,6 +25,11 @@ const mockSetSearchParams = jest.fn();
 jest.mock('../../../common/utils/RoutingUtils', () => ({
   ...jest.requireActual<typeof import('../../../common/utils/RoutingUtils')>('../../../common/utils/RoutingUtils'),
   useSearchParams: () => [mockSearchParams, mockSetSearchParams],
+}));
+
+jest.mock('../../jobsApi', () => ({
+  ...jest.requireActual<typeof import('../../jobsApi')>('../../jobsApi'),
+  listExperiments: jest.fn(),
 }));
 
 jest.mock('../states', () => ({
@@ -105,14 +111,28 @@ const renderPage = () =>
     </DesignSystemProvider>,
   );
 
+/** Список экспериментов для селекта — публичный `GET /experiments`. */
+const EXPERIMENTS = [
+  { name: 'zalabench', experimentId: '1' },
+  { name: 'Kimi-k3.1_test', experimentId: '164' },
+];
+
+const mockExperiments = () => jest.mocked(listExperiments).mockResolvedValue(EXPERIMENTS);
+
+const resetUrl = () => {
+  mockSearchParams.delete('a');
+  mockSearchParams.delete('b');
+  mockSearchParams.delete('experiment');
+};
+
 describe('E15: прогон из URL не найден', () => {
   beforeEach(() => {
     jest.resetAllMocks();
-    mockSearchParams.delete('a');
-    mockSearchParams.delete('b');
+    resetUrl();
     mockSearchParams.set('a', 'missing-a');
     mockSearchParams.set('b', 'run-b');
     mockRunsGet();
+    mockExperiments();
     jest.mocked(fetchRuns).mockResolvedValue(page([row('run-b', 'DS run')]));
     jest.mocked(fetchRun).mockRejectedValue(new ZalaApiError('Прогон не найден', 404));
   });
@@ -134,9 +154,9 @@ describe('E15: прогон из URL не найден', () => {
 describe('лист сравнения по URL', () => {
   beforeEach(() => {
     jest.resetAllMocks();
-    mockSearchParams.delete('a');
-    mockSearchParams.delete('b');
+    resetUrl();
     mockRunsGet();
+    mockExperiments();
     // Первый рендер идёт с пустым списком: `a`/`b` догружаются точечно (E14).
     jest
       .mocked(fetchRun)
@@ -167,5 +187,71 @@ describe('лист сравнения по URL', () => {
 
     await waitFor(() => expect(screen.getByText('GLM run|')).toBeTruthy());
     expect(screen.queryByText('Сравнение прогонов')).toBeNull();
+  });
+});
+
+describe('тулбар: селект эксперимента (§3.2, §3.3)', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+    resetUrl();
+    mockRunsGet();
+    mockExperiments();
+    jest.mocked(fetchRuns).mockResolvedValue(page([row('run-a', 'GLM run')]));
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('по умолчанию запрос идёт с experiment=__all__, а не с дефолтом API', async () => {
+    renderPage();
+
+    await waitFor(() => expect(fetchRuns).toHaveBeenCalled());
+    expect(jest.mocked(fetchRuns).mock.calls[0][0]).toMatchObject({ experiment: '__all__' });
+  });
+
+  it('смена эксперимента уходит в URL и в следующий запрос', async () => {
+    renderPage();
+
+    const trigger = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>('[data-component-id="zala.runs.toolbar.experiment"]');
+      expect(node).not.toBeNull();
+      return node as HTMLElement;
+    });
+    await userEvent.click(trigger);
+    await userEvent.click(await screen.findByRole('option', { name: 'Kimi-k3.1_test' }));
+
+    await waitFor(() => expect(mockSetSearchParams).toHaveBeenCalled());
+    const written = mockSetSearchParams.mock.calls.map((call) => call[0] as URLSearchParams);
+    expect(written.some((params) => params.get('experiment') === 'Kimi-k3.1_test')).toBe(true);
+  });
+});
+
+describe('плоский список (§3.9)', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+    resetUrl();
+    mockRunsGet();
+    mockExperiments();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('строки идут в порядке items, без заголовков «Штамп» и «Без метрик»', async () => {
+    jest.mocked(fetchRuns).mockResolvedValue(page([row('run-b', 'DS run'), row('run-a', 'GLM run')]));
+
+    renderPage();
+
+    await waitFor(() => expect(screen.getByText('DS run')).toBeTruthy());
+    expect(screen.getByText('GLM run')).toBeTruthy();
+    // Ни секций по датасетам, ни кластеров по штампу, ни блока «Без метрик».
+    expect(screen.queryByText(/Штамп/)).toBeNull();
+    expect(screen.queryByText(/Без метрик/)).toBeNull();
+    const order = Array.from(document.querySelectorAll<HTMLElement>('[data-component-id="zala.runs.row"]')).map(
+      (node) => node.getAttribute('data-run-id'),
+    );
+    expect(order).toEqual(['run-b', 'run-a']);
   });
 });
