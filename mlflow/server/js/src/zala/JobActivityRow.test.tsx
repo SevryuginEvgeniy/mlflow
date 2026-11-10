@@ -13,7 +13,7 @@ import { renderWithIntl } from '@mlflow/mlflow/src/common/utils/TestUtils.react1
 import { DesignSystemProvider } from '@databricks/design-system';
 
 import { listJobs } from './jobsApi';
-import type { ZalaJob, ZalaJobActivity } from './jobsApi';
+import type { ZalaJob, ZalaJobActivity, ZalaJobActivityCall } from './jobsApi';
 import { JobActivityRow, JobsTable } from './JobsTable';
 import type { JobsTableProps } from './JobsTable';
 
@@ -134,20 +134,32 @@ describe('activity в контракте job', () => {
         {
           index: 1,
           startedAt: '2026-11-10T00:01:00Z',
+          sampleId: null,
+          stopReason: null,
+          truncated: false,
+          maxTokens: null,
           durationS: 12.5,
           inputTokens: 900,
           outputTokens: 478,
           reasoningTokens: 30,
+          reasoningTokensEstimated: null,
+          reasoningChars: null,
           tokensPerSec: 38.2,
           outcome: 'ok',
         },
         {
           index: 2,
           startedAt: '2026-11-10T00:01:20Z',
+          sampleId: null,
+          stopReason: null,
+          truncated: false,
+          maxTokens: null,
           durationS: 3,
           inputTokens: 120,
           outputTokens: 60,
           reasoningTokens: null,
+          reasoningTokensEstimated: null,
+          reasoningChars: null,
           tokensPerSec: 20,
           outcome: 'попытка 1: RateLimitError 429',
         },
@@ -161,6 +173,85 @@ describe('activity в контракте job', () => {
     const { jobs } = await listJobs();
 
     expect(jobs[0].activity).toBeNull();
+  });
+
+  it('E11: поля обрезки и reasoning вызова маппятся из snake_case', async () => {
+    captureFetch({
+      jobs: [
+        {
+          ...rawJob,
+          activity: {
+            state: 'working',
+            idle_s: 1,
+            recent_calls: [
+              {
+                index: 1,
+                started_at: '2026-11-10T00:01:00Z',
+                sample_id: 'sample-7',
+                stop_reason: 'max_tokens',
+                truncated: true,
+                max_tokens: 4096,
+                reasoning_tokens: null,
+                reasoning_tokens_estimated: 42,
+                reasoning_chars: 168,
+                outcome: 'ok',
+              },
+            ],
+          },
+        },
+      ],
+      total: 1,
+    });
+
+    const { jobs } = await listJobs();
+
+    expect(jobs[0].activity?.recentCalls?.[0]).toEqual({
+      index: 1,
+      startedAt: '2026-11-10T00:01:00Z',
+      sampleId: 'sample-7',
+      stopReason: 'max_tokens',
+      truncated: true,
+      maxTokens: 4096,
+      durationS: null,
+      inputTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+      reasoningTokensEstimated: 42,
+      reasoningChars: 168,
+      tokensPerSec: null,
+      outcome: 'ok',
+    });
+  });
+
+  it('E11: старая запись вызова без новых полей остаётся валидной', async () => {
+    captureFetch({
+      jobs: [
+        {
+          ...rawJob,
+          activity: { state: 'working', idle_s: 1, recent_calls: [{ index: 1, outcome: 'ok' }] },
+        },
+      ],
+      total: 1,
+    });
+
+    const { jobs } = await listJobs();
+
+    expect(jobs[0].activity?.recentCalls?.[0]).toEqual({
+      index: 1,
+      startedAt: null,
+      sampleId: null,
+      stopReason: null,
+      truncated: false,
+      maxTokens: null,
+      durationS: null,
+      inputTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+      reasoningTokensEstimated: null,
+      reasoningChars: null,
+      tokensPerSec: null,
+      outcome: 'ok',
+    });
   });
 });
 
@@ -442,8 +533,8 @@ describe('JobsTable: активность в плотной строке', () =>
     const calls = document.querySelector('[data-component-id="zala.jobs.row.live_calls"]') as HTMLElement;
     const rows = calls.querySelectorAll('tbody tr');
     expect(rows.length).toBe(2);
-    // Колонки макета: #, начало, длительность, in, out, reasoning, tok/s, итог.
-    expect(calls.querySelectorAll('thead th').length).toBe(8);
+    // Колонки макета: #, начало, sample, длительность, in, out, reasoning, tok/s, обрезка, итог.
+    expect(calls.querySelectorAll('thead th').length).toBe(10);
     expect(rows[0].textContent).toContain('900');
     expect(rows[0].textContent).toContain('478');
     expect(rows[0].textContent).toContain('30');
@@ -452,5 +543,125 @@ describe('JobsTable: активность в плотной строке', () =>
     expect(rows[1].textContent).toContain('попытка 1: RateLimitError 429');
     expect(rows[1].textContent).toContain('20,0 tok/s');
     expect(screen.queryByText('Вызовов ещё нет')).toBeNull();
+  });
+});
+
+/** Раскрывает историю вызовов и отдаёт строки таблицы. */
+const expandCalls = async (calls: ZalaJobActivityCall[], overrides: Partial<ZalaJobActivity> = {}) => {
+  renderTable({
+    jobs: [
+      job({
+        status: 'running',
+        activity: activity({ state: 'working', callsTotal: calls.length, recentCalls: calls, ...overrides }),
+      }),
+    ],
+    total: 1,
+  });
+  await userEvent.click(screen.getByRole('button', { name: 'Раскрыть историю вызовов' }));
+  const table = document.querySelector('[data-component-id="zala.jobs.row.live_calls"]') as HTMLElement;
+  return Array.from(table.querySelectorAll('tbody tr')) as HTMLElement[];
+};
+
+describe('раскрытие вызова: своё время, sample_id, обрезка, reasoning (§4.2)', () => {
+  it('E11: время берётся из собственного started_at вызова', async () => {
+    const [row] = await expandCalls([
+      { index: 1, startedAt: '2026-11-10T00:01:10Z', outcome: 'ok' },
+      { index: 2, startedAt: '2026-11-10T00:02:40Z', outcome: 'ok' },
+    ]);
+    const expected = (iso: string) =>
+      new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    expect(row.textContent).toContain(expected('2026-11-10T00:01:10Z'));
+    expect(row.textContent).not.toContain(expected('2026-11-10T00:02:40Z'));
+  });
+
+  it('E11: прочерк только при неизвестном старте, а не подстановка времени снимка', async () => {
+    const [row] = await expandCalls([{ index: 1, startedAt: null, outcome: 'ok' }], {
+      modelCallStartedAt: '2026-11-10T00:05:00Z',
+      sampleStartedAt: '2026-11-10T00:04:00Z',
+    });
+    expect(row.textContent).toContain('—');
+    expect(row.textContent).not.toContain(
+      new Date('2026-11-10T00:05:00Z').toLocaleTimeString('ru-RU', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    );
+  });
+
+  it('E11: битый started_at даёт прочерк, а не Invalid Date', async () => {
+    const [row] = await expandCalls([{ index: 1, startedAt: 'не дата', outcome: 'ok' }]);
+    expect(row.textContent).toContain('—');
+    expect(row.textContent).not.toContain('Invalid');
+  });
+
+  it('E11: sample_id вызова показан рядом', async () => {
+    const [row] = await expandCalls([
+      { index: 1, startedAt: '2026-11-10T00:01:10Z', sampleId: 'sample-42', outcome: 'ok' },
+    ]);
+    expect(row.textContent).toContain('sample-42');
+  });
+
+  it('E11: badge truncated стоит у обрезанного вызова и молчит у целого', async () => {
+    const rows = await expandCalls([
+      {
+        index: 1,
+        startedAt: '2026-11-10T00:01:10Z',
+        truncated: true,
+        stopReason: 'max_tokens',
+        maxTokens: 4096,
+        outcome: 'ok',
+      },
+      { index: 2, startedAt: '2026-11-10T00:01:20Z', truncated: false, stopReason: 'stop', outcome: 'ok' },
+    ]);
+    const badges = document.querySelectorAll('[data-component-id="zala.jobs.row.live_calls.truncated"]');
+    expect(badges.length).toBe(1);
+    expect(badges[0].textContent).toBe('обрезано');
+    expect(badges[0].getAttribute('title')).toContain('max_tokens');
+    expect(badges[0].getAttribute('title')).toContain('4096');
+    expect(rows[1].querySelector('[data-component-id="zala.jobs.row.live_calls.truncated"]')).toBeNull();
+  });
+
+  it('E11: точный reasoning без ≈, оценка — с ≈ и подсказкой', async () => {
+    const rows = await expandCalls([
+      { index: 1, startedAt: '2026-11-10T00:01:10Z', reasoningTokens: 30, outcome: 'ok' },
+      {
+        index: 2,
+        startedAt: '2026-11-10T00:01:20Z',
+        reasoningTokens: null,
+        reasoningTokensEstimated: 42,
+        reasoningChars: 168,
+        outcome: 'ok',
+      },
+    ]);
+    const exact = rows[0].querySelector('[data-component-id="zala.jobs.row.live_calls.reasoning"]') as HTMLElement;
+    const estimate = rows[1].querySelector('[data-component-id="zala.jobs.row.live_calls.reasoning"]') as HTMLElement;
+    expect(exact.textContent).toBe('30');
+    expect(estimate.textContent).toBe('≈42');
+    expect(estimate.getAttribute('title')).toContain('оценка');
+    expect(exact.getAttribute('title')).toBeNull();
+  });
+
+  it('E11: точное значение приоритетнее оценки и не смешивается с output', async () => {
+    const [row] = await expandCalls([
+      {
+        index: 1,
+        startedAt: '2026-11-10T00:01:10Z',
+        outputTokens: 4096,
+        reasoningTokens: 5,
+        reasoningTokensEstimated: 7,
+        outcome: 'ok',
+      },
+    ]);
+    const reasoning = row.querySelector('[data-component-id="zala.jobs.row.live_calls.reasoning"]') as HTMLElement;
+    expect(reasoning.textContent).toBe('5');
+    expect(row.textContent).toContain('4096');
+    expect(row.textContent).not.toContain('≈');
+  });
+
+  it('E11: без reasoning-данных — прочерк, а не ноль', async () => {
+    const [row] = await expandCalls([{ index: 1, startedAt: '2026-11-10T00:01:10Z', outcome: 'ok' }]);
+    const reasoning = row.querySelector('[data-component-id="zala.jobs.row.live_calls.reasoning"]') as HTMLElement;
+    expect(reasoning.textContent).toBe('—');
   });
 });

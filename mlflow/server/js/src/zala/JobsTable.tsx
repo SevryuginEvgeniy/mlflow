@@ -29,7 +29,7 @@ import {
   SimpleSelectOption,
 } from '@databricks/design-system';
 
-import type { ZalaJob, ZalaJobActivity } from './jobsApi';
+import type { ZalaJob, ZalaJobActivity, ZalaJobActivityCall } from './jobsApi';
 import { judgeKindsLabel } from './jobsApi';
 import type { JobStatus } from './jobComposer/ui';
 import { Banner, EmptyState, StatusBadge, useTokens } from './jobComposer/ui';
@@ -406,7 +406,15 @@ interface JobActivityCallsProps {
   activity: ZalaJobActivity;
 }
 
-/** Время вызова `чч:мм:сс` — только для истории, без даты. */
+/**
+ * Время вызова `чч:мм:сс` — только для истории, без даты.
+ *
+ * Ф11 §4.2: берётся исключительно собственный `startedAt` вызова. Время
+ * снимка (`modelCallStartedAt`/`sampleStartedAt`) относится к последнему
+ * событию job'а, а не к этой строке, поэтому подставлять его нельзя —
+ * при параллельных сэмплах оно чужое. Прочерк остаётся только для
+ * действительно неизвестного или битого старта.
+ */
 const formatCallTime = (value: string | null | undefined): string => {
   if (!value) {
     return '—';
@@ -422,6 +430,27 @@ const formatCallTime = (value: string | null | undefined): string => {
 const formatSeconds = (value: number | null | undefined): string =>
   value == null ? '—' : `${value.toFixed(1).replace('.', ',')} с`;
 
+/** Reasoning вызова: точное значение без метки, оценка — `≈N` (Ф11 §4.2/§3.3). */
+const formatCallReasoning = (call: ZalaJobActivityCall): { text: string; title?: string } => {
+  if (call.reasoningTokens != null) {
+    return { text: String(call.reasoningTokens) };
+  }
+  if (call.reasoningTokensEstimated != null) {
+    return {
+      text: `≈${call.reasoningTokensEstimated}`,
+      title: `оценка по тексту reasoning${call.reasoningChars == null ? '' : `, ${call.reasoningChars} символов`}`,
+    };
+  }
+  return { text: '—' };
+};
+
+/** Подсказка badge обрезки: причина остановки и действовавший лимит. */
+const truncatedTitle = (call: ZalaJobActivityCall): string => {
+  const reason = call.stopReason ?? 'stop_reason не сообщён';
+  const limit = call.maxTokens == null ? 'лимит неизвестен' : `лимит ${call.maxTokens}`;
+  return `ответ обрезан: ${reason} · ${limit}`;
+};
+
 /**
  * Раскрытие строки: таблица последних вызовов модели и итоги по прогону.
  *
@@ -430,6 +459,10 @@ const formatSeconds = (value: number | null | undefined): string =>
  * `last_call_*`. Пустая история — одна строка «Вызовов ещё нет»: пустая
  * таблица без объяснения читается как поломка. Суммы по прогону остаются в
  * футере и за значения вызова не выдаются.
+ *
+ * Ф11 §4.2: у каждой строки видны её собственный `sample_id`, badge
+ * `truncated` и reasoning с меткой оценки — иначе при параллельных сэмплах
+ * нельзя понять, чей это вызов и обрезан ли он.
  */
 export const JobActivityCalls = ({ activity }: JobActivityCallsProps) => {
   const t = useTokens();
@@ -455,36 +488,76 @@ export const JobActivityCalls = ({ activity }: JobActivityCallsProps) => {
           <tr>
             <th css={head}>#</th>
             <th css={head}>Начало</th>
+            <th css={head}>sample</th>
             <th css={head}>Длительность</th>
             <th css={head}>input</th>
             <th css={head}>output</th>
             <th css={head}>reasoning</th>
             <th css={head}>tok/s</th>
+            <th css={head}>обрезка</th>
             <th css={head}>Итог</th>
           </tr>
         </thead>
         <tbody>
           {calls.length === 0 ? (
             <tr>
-              <td css={{ ...cell, color: t.color.muted }} colSpan={8}>
+              <td css={{ ...cell, color: t.color.muted }} colSpan={10}>
                 Вызовов ещё нет
               </td>
             </tr>
           ) : (
-            calls.map((call) => (
-              <tr key={call.index}>
-                <td css={{ ...cell, color: t.color.muted }}>{call.index}</td>
-                <td css={cell}>{formatCallTime(call.startedAt)}</td>
-                <td css={cell}>{formatSeconds(call.durationS)}</td>
-                <td css={cell}>{call.inputTokens ?? '—'}</td>
-                <td css={cell}>{call.outputTokens ?? '—'}</td>
-                <td css={cell}>{call.reasoningTokens ?? '—'}</td>
-                <td css={cell}>{call.tokensPerSec == null ? '—' : formatTokensPerSec(call.tokensPerSec)}</td>
-                <td css={{ ...cell, color: call.outcome && call.outcome !== 'ok' ? t.color.danger : t.color.muted }}>
-                  {call.outcome || '—'}
-                </td>
-              </tr>
-            ))
+            calls.map((call) => {
+              const reasoning = formatCallReasoning(call);
+              return (
+                <tr key={call.index}>
+                  <td css={{ ...cell, color: t.color.muted }}>{call.index}</td>
+                  <td css={cell}>{formatCallTime(call.startedAt)}</td>
+                  <td
+                    css={{
+                      ...cell,
+                      fontFamily: 'monospace',
+                      maxWidth: 160,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {call.sampleId ? <span title={call.sampleId}>{call.sampleId}</span> : '—'}
+                  </td>
+                  <td css={cell}>{formatSeconds(call.durationS)}</td>
+                  <td css={cell}>{call.inputTokens ?? '—'}</td>
+                  <td css={cell}>{call.outputTokens ?? '—'}</td>
+                  <td css={cell} data-component-id="zala.jobs.row.live_calls.reasoning" title={reasoning.title}>
+                    {reasoning.text}
+                  </td>
+                  <td css={cell}>{call.tokensPerSec == null ? '—' : formatTokensPerSec(call.tokensPerSec)}</td>
+                  <td css={cell}>
+                    {call.truncated ? (
+                      <span
+                        data-component-id="zala.jobs.row.live_calls.truncated"
+                        title={truncatedTitle(call)}
+                        css={{
+                          display: 'inline-block',
+                          padding: `0 ${t.space.xs}px`,
+                          fontSize: t.fontSize.caption,
+                          color: t.color.warn,
+                          background: t.color.warnSoft,
+                          border: hairline(t.color.warnSoft),
+                          borderRadius: t.radius,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        обрезано
+                      </span>
+                    ) : (
+                      '—'
+                    )}
+                  </td>
+                  <td css={{ ...cell, color: call.outcome && call.outcome !== 'ok' ? t.color.danger : t.color.muted }}>
+                    {call.outcome || '—'}
+                  </td>
+                </tr>
+              );
+            })
           )}
         </tbody>
       </table>

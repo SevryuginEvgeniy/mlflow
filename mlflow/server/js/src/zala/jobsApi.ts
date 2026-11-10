@@ -99,14 +99,26 @@ export type ZalaJobActivityState =
  * `index` — номер вызова в прогоне (1, 2, …): по нему видно, что история
  * обрезана. `outcome` — `ok` либо причина повтора. Остальные поля пусты,
  * когда провайдер не отдал usage (E8).
+ *
+ * Ф11 §4.2: `sampleId` и `startedAt` — собственные у вызова (при параллельных
+ * сэмплах чужие), `truncated`/`stopReason`/`maxTokens` показывают обрезку.
+ * `reasoningTokens` — только точное значение провайдера,
+ * `reasoningTokensEstimated` — оценка по тексту, и она не подменяет точное
+ * поле (спека §3.3).
  */
 export interface ZalaJobActivityCall {
   index: number;
   startedAt?: string | null;
+  sampleId?: string | null;
+  stopReason?: string | null;
+  truncated?: boolean;
+  maxTokens?: number | null;
   durationS?: number | null;
   inputTokens?: number | null;
   outputTokens?: number | null;
   reasoningTokens?: number | null;
+  reasoningTokensEstimated?: number | null;
+  reasoningChars?: number | null;
   tokensPerSec?: number | null;
   outcome?: string | null;
 }
@@ -255,10 +267,16 @@ export interface ZalaHealth {
 interface RawJobActivityCall {
   index: number;
   started_at?: string | null;
+  sample_id?: string | null;
+  stop_reason?: string | null;
+  truncated?: boolean | null;
+  max_tokens?: number | null;
   duration_s?: number | null;
   input_tokens?: number | null;
   output_tokens?: number | null;
   reasoning_tokens?: number | null;
+  reasoning_tokens_estimated?: number | null;
+  reasoning_chars?: number | null;
   tokens_per_sec?: number | null;
   outcome?: string | null;
 }
@@ -358,10 +376,16 @@ const toZalaJobActivity = (raw: RawJobActivity | null | undefined): ZalaJobActiv
 const toZalaJobActivityCall = (raw: RawJobActivityCall): ZalaJobActivityCall => ({
   index: raw.index,
   startedAt: raw.started_at ?? null,
+  sampleId: raw.sample_id ?? null,
+  stopReason: raw.stop_reason ?? null,
+  truncated: raw.truncated ?? false,
+  maxTokens: raw.max_tokens ?? null,
   durationS: raw.duration_s ?? null,
   inputTokens: raw.input_tokens ?? null,
   outputTokens: raw.output_tokens ?? null,
   reasoningTokens: raw.reasoning_tokens ?? null,
+  reasoningTokensEstimated: raw.reasoning_tokens_estimated ?? null,
+  reasoningChars: raw.reasoning_chars ?? null,
   tokensPerSec: raw.tokens_per_sec ?? null,
   outcome: raw.outcome ?? null,
 });
@@ -437,7 +461,10 @@ const request = async <T>(path: string, init?: RequestInit, token?: string): Pro
   try {
     return (await response.json()) as T;
   } catch (e) {
-    throw new ZalaApiError(`Некорректный ответ сервиса: ${e instanceof Error ? e.message : String(e)}`, response.status);
+    throw new ZalaApiError(
+      `Некорректный ответ сервиса: ${e instanceof Error ? e.message : String(e)}`,
+      response.status,
+    );
   }
 };
 
@@ -501,9 +528,7 @@ export interface ZalaJobRun {
 
 /** Найти прогон задачи по тегу `zala.job_id`; нет прогона — 404. */
 export const getJobRun = async (jobId: string): Promise<ZalaJobRun> => {
-  const raw = await request<{ run_id: string; experiment_id: string }>(
-    `/jobs/${encodeURIComponent(jobId)}/run`,
-  );
+  const raw = await request<{ run_id: string; experiment_id: string }>(`/jobs/${encodeURIComponent(jobId)}/run`);
   return { runId: raw.run_id, experimentId: raw.experiment_id };
 };
 
@@ -724,10 +749,7 @@ export const getGroup = async (groupId: string): Promise<ZalaGroup> => {
  * Его берёт свободный воркер модели-судьи; результат — вердикты в MLflow
  * (Assessments на трейсах прогона).
  */
-export const createJudgeJob = async (
-  payload: ZalaJudgeCreate,
-  token: string,
-): Promise<ZalaJob> => {
+export const createJudgeJob = async (payload: ZalaJudgeCreate, token: string): Promise<ZalaJob> => {
   const body: Record<string, unknown> = {};
   body['run_id'] = payload.runId;
   body['judge_model'] = payload.judgeModel;
@@ -847,11 +869,7 @@ export interface ZalaRunRenameResult {
  * пробел); при невалидном имени сервис отвечает 400 (`ZalaApiError`),
  * при отсутствии прогона — 404.
  */
-export const renameRun = async (
-  runId: string,
-  name: string,
-  token: string,
-): Promise<ZalaRunRenameResult> => {
+export const renameRun = async (runId: string, name: string, token: string): Promise<ZalaRunRenameResult> => {
   const raw = await request<{ run_id?: string; run_name?: string; name?: string }>(
     `/runs/${encodeURIComponent(runId)}`,
     { method: 'PATCH', body: JSON.stringify({ name }) },
@@ -919,9 +937,7 @@ interface RawRunSample {
 
 /** Сэмплы прогона: оба вердикта (scorer + судья) и токены судьи. */
 export const getRunSamples = async (runId: string): Promise<ZalaRunSample[]> => {
-  const data = await request<{ run_id: string; samples: RawRunSample[] }>(
-    `/runs/${encodeURIComponent(runId)}/samples`,
-  );
+  const data = await request<{ run_id: string; samples: RawRunSample[] }>(`/runs/${encodeURIComponent(runId)}/samples`);
   return (data.samples ?? []).map((raw) => ({
     sampleId: raw.sample_id,
     input: raw.input,
