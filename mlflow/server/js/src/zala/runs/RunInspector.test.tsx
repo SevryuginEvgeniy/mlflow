@@ -11,11 +11,13 @@ import userEvent from '@testing-library/user-event';
 import { renderWithIntl } from '@mlflow/mlflow/src/common/utils/TestUtils.react18';
 import { DesignSystemProvider } from '@databricks/design-system';
 
-import type { ZalaGroup, ZalaRunSample } from '../jobsApi';
+import type { ZalaGroup } from '../jobsApi';
+import type { RunSampleData, RunSamplesData } from './runsApi';
 import type { RunMetric, RunRow } from './RunInspector';
 import {
   MIN_N,
   RunInspector,
+  SAMPLES_PENDING_TEXT,
   formatMetricValue,
   groupMetricsBySection,
   isMetricVisible,
@@ -61,7 +63,7 @@ const run = (overrides: Partial<RunRow> = {}): RunRow => ({
   ...overrides,
 });
 
-const sample = (index: number): ZalaRunSample => ({
+const sample = (index: number): RunSampleData => ({
   sampleId: `sample-${String(index).padStart(4, '0')}`,
   input: `вопрос ${index}`,
   output: `ответ ${index}`,
@@ -76,6 +78,20 @@ const sample = (index: number): ZalaRunSample => ({
   judgeKind: null,
   judgeInputTokens: null,
   judgeOutputTokens: null,
+  startedAt: null,
+  stopReason: null,
+  truncated: false,
+  reasoningTokens: null,
+  reasoningTokensEstimated: null,
+  reasoningChars: null,
+});
+
+/** Ответ сервиса сэмплов: по умолчанию пусто и без `pending`. */
+const samplesData = (overrides: Partial<RunSamplesData> = {}): RunSamplesData => ({
+  samples: [],
+  pending: false,
+  runStatus: null,
+  ...overrides,
 });
 
 const group = (): ZalaGroup => ({
@@ -94,7 +110,7 @@ const renderInspector = (overrides: Partial<ComponentProps<typeof RunInspector>>
   const props: ComponentProps<typeof RunInspector> = {
     run: run(),
     loadMetrics: async () => [],
-    loadSamples: async () => [],
+    loadSamples: async () => samplesData(),
     loadGroup: async () => group(),
     ...overrides,
   };
@@ -347,11 +363,26 @@ describe('RunInspector — состояния экрана', () => {
 
   it('сэмплы: на «Обзоре» 10 последних и «Открыть все»', async () => {
     const samples = Array.from({ length: 25 }, (_, index) => sample(index));
-    renderInspector({ loadSamples: async () => samples });
+    renderInspector({ loadSamples: async () => samplesData({ samples }) });
     expect(await screen.findByText('10 из 25')).toBeTruthy();
     expect(screen.queryByText('вопрос 14')).toBeNull();
     expect(screen.getByText('вопрос 24')).toBeTruthy();
     expect(screen.getByText('Открыть все')).toBeTruthy();
+  });
+
+  it('Ф11 §4.1: идущий прогон не запрашивает сэмплы и показывает сообщение', async () => {
+    const loadSamples = jest.fn(async () => samplesData({ samples: [sample(0)] }));
+    renderInspector({ run: run({ status: 'RUNNING' }), loadSamples });
+    expect(await screen.findByText(SAMPLES_PENDING_TEXT)).toBeTruthy();
+    expect(loadSamples).not.toHaveBeenCalled();
+    expect(screen.queryByText('Сэмплы недоступны')).toBeNull();
+  });
+
+  it('Ф11 §4.1: pending=true — то же сообщение, без ошибки', async () => {
+    renderInspector({ loadSamples: async () => samplesData({ pending: true, runStatus: 'RUNNING' }) });
+    expect(await screen.findByText(SAMPLES_PENDING_TEXT)).toBeTruthy();
+    expect(screen.queryByText('Сэмплы недоступны')).toBeNull();
+    expect(screen.queryByText('Сэмплов пока нет')).toBeNull();
   });
 });
 

@@ -9,6 +9,7 @@
  */
 
 import { ZalaApiError, getApiBase } from '../jobsApi';
+import type { ZalaRunSample } from '../jobsApi';
 
 /** Значение «любой» для измерений фасетов (совпадает с API, §3.2). */
 export const ANY_VALUE = '__any__';
@@ -392,3 +393,108 @@ export const fetchRun = async (runId: string, signal?: AbortSignal): Promise<Run
 
 /** Прерван ли запрос (AbortController) — такой ответ не показываем как ошибку. */
 export const isAbortError = (error: unknown): boolean => error instanceof DOMException && error.name === 'AbortError';
+
+/**
+ * Сэмпл с телеметрией Ф11 §2.2: время начала, обрезка и reasoning.
+ *
+ * Базовые поля — `ZalaRunSample` из `jobsApi`; телеметрия разбирается здесь,
+ * потому что сервис отдаёт её только в `GET /runs/{id}/samples` (Ф11 §2.1).
+ */
+export interface RunSampleData extends ZalaRunSample {
+  /** Время начала сэмпла, мс; `null` — сервис его не отдал. */
+  startedAt: number | null;
+  /** Причина остановки генерации (`max_tokens` и т.п.). */
+  stopReason: string | null;
+  /** Ответ обрезан по лимиту токенов. */
+  truncated: boolean;
+  /** ТОЛЬКО точное `reasoning_tokens` от провайдера. */
+  reasoningTokens: number | null;
+  /** Оценка по тексту reasoning, если точного значения нет. */
+  reasoningTokensEstimated: number | null;
+  /** Длина текста reasoning в символах. */
+  reasoningChars: number | null;
+}
+
+/** Ответ `GET /runs/{id}/samples`: сэмплы и признак «лог ещё не залит». */
+export interface RunSamplesData {
+  samples: RunSampleData[];
+  /** Ф11 §2.1: `.eval` ещё не залит (ран идёт) — сэмплов пока нет. */
+  pending: boolean;
+  /** Статус рана в MLflow, если сервис его назвал. */
+  runStatus: string | null;
+}
+
+/** Время из ISO-строки сервиса в мс; пустое/битое — `null`. */
+const asTimestamp = (value: unknown): number | null => {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value !== 'string' || !value) {
+    return null;
+  }
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+};
+
+/** Разбор `RunSampleOut` (Ф11 §2.2). Без `sample_id` строка бессмысленна. */
+export const parseRunSample = (value: unknown): RunSampleData => {
+  const raw = asRecord(value);
+  if (!raw) {
+    throw new Error('RunSampleOut: ожидался объект');
+  }
+  const sampleId = asString(raw['sample_id']);
+  if (!sampleId) {
+    throw new Error('RunSampleOut: нет sample_id');
+  }
+  return {
+    sampleId,
+    input: asString(raw['input']),
+    output: asString(raw['output']),
+    target: asNullableString(raw['target']),
+    score: asFiniteNumber(raw['score']),
+    scorerName: asNullableString(raw['scorer_name']),
+    verdict: raw['verdict'] ?? null,
+    explanation: asNullableString(raw['explanation']),
+    judgeModel: asNullableString(raw['judge_model']),
+    judgeScore: asFiniteNumber(raw['judge_score']),
+    judgeRationale: asNullableString(raw['judge_rationale']),
+    judgeKind: asNullableString(raw['judge_kind']),
+    judgeInputTokens: asFiniteNumber(raw['judge_input_tokens']),
+    judgeOutputTokens: asFiniteNumber(raw['judge_output_tokens']),
+    startedAt: asTimestamp(raw['started_at']),
+    stopReason: asNullableString(raw['stop_reason']),
+    truncated: raw['truncated'] === true,
+    reasoningTokens: asFiniteNumber(raw['reasoning_tokens']),
+    reasoningTokensEstimated: asFiniteNumber(raw['reasoning_tokens_estimated']),
+    reasoningChars: asFiniteNumber(raw['reasoning_chars']),
+  };
+};
+
+/**
+ * `GET /runs/{run_id}/samples` (Ф11 §2.1) — сэмплы вместе с `pending`.
+ *
+ * Битый сэмпл пропускается, а не роняет вкладку: одна испорченная запись не
+ * должна превращать экран в белый.
+ */
+export const fetchRunSamples = async (runId: string, signal?: AbortSignal): Promise<RunSamplesData> => {
+  const payload = await request<unknown>(`/runs/${encodeURIComponent(runId)}/samples`, signal);
+  const raw = asRecord(payload);
+  if (!raw) {
+    throw new ZalaApiError('RunSamplesOut: ожидался объект', 200);
+  }
+  const samples: RunSampleData[] = [];
+  if (Array.isArray(raw['samples'])) {
+    raw['samples'].forEach((item) => {
+      try {
+        samples.push(parseRunSample(item));
+      } catch {
+        // Строка без sample_id — пропускаем.
+      }
+    });
+  }
+  return {
+    samples,
+    pending: raw['pending'] === true,
+    runStatus: asNullableString(raw['run_status']),
+  };
+};

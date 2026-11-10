@@ -1,9 +1,13 @@
 /**
- * Таблица вердиктов сэмплов (§3.6, E32).
+ * Таблица вердиктов сэмплов (§3.6, E32; телеметрия — Ф11 §4.1).
  *
- * Колонки `Сэмпл | Scorer (C/I/N или доля) | Судья (0–10) | Обоснование`;
- * строка раскрывается: вердикт судьи с типом, вердикт скорера с именем и
- * пояснением, эталон и ответ модели. `null` — «не оценивалось», а не ноль.
+ * Колонки `Сэмпл | Начало | Обрезка | Reasoning | Scorer (C/I/N или доля) |
+ * Судья (0–10) | Обоснование`; строка раскрывается: вердикт судьи с типом,
+ * вердикт скорера с именем и пояснением, эталон и ответ модели. `null` —
+ * «не оценивалось», а не ноль.
+ *
+ * Оценка reasoning показывается как `≈N` с подсказкой «оценка», точное
+ * значение провайдера — без `≈`: оценку нельзя выдавать за точное поле.
  *
  * Компонент чистый: данные приходят пропсом, `onJudge` открывает модалку
  * судьи (её рисует вызывающая сторона).
@@ -15,14 +19,69 @@ import {
   TableCell,
   TableHeader,
   TableRow,
+  Tag,
   Typography,
   useDesignSystemTheme,
 } from '@databricks/design-system';
 
-import type { ZalaRunSample } from '../jobsApi';
+import type { RunSampleData } from './runsApi';
 
 /** Подпись для отсутствующей оценки: `null` — это не ноль. */
 export const NOT_EVALUATED = 'не оценивалось';
+
+/** Прочерк для отсутствующей телеметрии. */
+export const NO_VALUE = '—';
+
+/** Время начала сэмпла: `09:14:07`; неизвестное/битое — прочерк. */
+export const formatStartedAt = (ms: number | null): string => {
+  if (ms === null || !Number.isFinite(ms)) {
+    return NO_VALUE;
+  }
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) {
+    return NO_VALUE;
+  }
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+};
+
+/** Полная дата начала сэмпла — подсказка к колонке «Начало». */
+export const startedAtTitle = (ms: number | null): string | undefined => {
+  if (ms === null || !Number.isFinite(ms)) {
+    return undefined;
+  }
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? undefined : date.toLocaleString();
+};
+
+/**
+ * Reasoning: точное значение провайдера — `N`, оценка — `≈N`.
+ *
+ * Оценка никогда не подмешивается в точное поле (Ф11 §2.2).
+ */
+export const reasoningText = (sample: RunSampleData): string => {
+  if (sample.reasoningTokens !== null && sample.reasoningTokens !== undefined) {
+    return String(sample.reasoningTokens);
+  }
+  if (sample.reasoningTokensEstimated !== null && sample.reasoningTokensEstimated !== undefined) {
+    return `≈${sample.reasoningTokensEstimated}`;
+  }
+  return NO_VALUE;
+};
+
+/** Подсказка к reasoning: точное это значение или оценка. */
+export const reasoningTitle = (sample: RunSampleData): string | undefined => {
+  if (sample.reasoningTokens !== null && sample.reasoningTokens !== undefined) {
+    return 'точное значение от провайдера';
+  }
+  if (sample.reasoningTokensEstimated !== null && sample.reasoningTokensEstimated !== undefined) {
+    return 'оценка по тексту reasoning';
+  }
+  return undefined;
+};
+
+/** Признак обрезки: `обрезано` либо прочерк. */
+export const truncationText = (sample: RunSampleData): string => (sample.truncated ? 'обрезано' : NO_VALUE);
 
 /** Число в компактном виде: доля — до 2 знаков, иначе до 1. */
 export const formatScore = (value: number): string => {
@@ -47,7 +106,7 @@ const verdictLetter = (verdict: unknown): string | null => {
  * Буква без нормализованной доли показывается одна; отсутствие обоих —
  * «не оценивалось».
  */
-export const scorerVerdictText = (sample: ZalaRunSample): string => {
+export const scorerVerdictText = (sample: RunSampleData): string => {
   const letter = verdictLetter(sample.verdict);
   const numeric = sample.score === null || sample.score === undefined ? null : formatScore(sample.score);
   if (letter) {
@@ -57,16 +116,16 @@ export const scorerVerdictText = (sample: ZalaRunSample): string => {
 };
 
 /** Вердикт судьи (0–10) либо «не оценивалось». */
-export const judgeVerdictText = (sample: ZalaRunSample): string =>
+export const judgeVerdictText = (sample: RunSampleData): string =>
   sample.judgeScore === null || sample.judgeScore === undefined ? NOT_EVALUATED : formatScore(sample.judgeScore);
 
 export interface SamplesTableProps {
-  samples: ZalaRunSample[];
+  samples: RunSampleData[];
   onJudge?: () => void;
 }
 
 /** Раскрытая строка: оба вердикта, эталон и ответ модели. */
-const SampleDetails = ({ sample }: { sample: ZalaRunSample }) => {
+const SampleDetails = ({ sample }: { sample: RunSampleData }) => {
   const { theme } = useDesignSystemTheme();
   const blockStyle = {
     display: 'flex',
@@ -109,6 +168,18 @@ const SampleDetails = ({ sample }: { sample: ZalaRunSample }) => {
       </div>
       <div css={blockStyle}>
         <Typography.Text size="sm" color="secondary">
+          Телеметрия
+        </Typography.Text>
+        <Typography.Text size="sm">
+          начало {formatStartedAt(sample.startedAt)} · остановка {sample.stopReason ?? NO_VALUE} · reasoning{' '}
+          {reasoningText(sample)}
+          {sample.reasoningChars !== null && sample.reasoningChars !== undefined
+            ? ` (${sample.reasoningChars} символов)`
+            : ''}
+        </Typography.Text>
+      </div>
+      <div css={blockStyle}>
+        <Typography.Text size="sm" color="secondary">
           Ответ модели
         </Typography.Text>
         <Typography.Text css={textStyle}>{sample.output || '—'}</Typography.Text>
@@ -146,6 +217,15 @@ export const SamplesTable = ({ samples, onJudge }: SamplesTableProps) => {
           <TableHeader componentId="zala.samples.header.sample" css={{ flex: 1.2 }}>
             Сэмпл
           </TableHeader>
+          <TableHeader componentId="zala.samples.header.started_at" css={{ flex: 0.9 }}>
+            Начало
+          </TableHeader>
+          <TableHeader componentId="zala.samples.header.truncated" css={{ flex: 0.7 }}>
+            Обрезка
+          </TableHeader>
+          <TableHeader componentId="zala.samples.header.reasoning" css={{ flex: 0.8 }}>
+            Reasoning
+          </TableHeader>
           <TableHeader componentId="zala.samples.header.scorer" css={{ flex: 1.2 }}>
             Scorer (C/I/N или доля)
           </TableHeader>
@@ -174,6 +254,23 @@ export const SamplesTable = ({ samples, onJudge }: SamplesTableProps) => {
                 css={{ cursor: 'pointer' }}
               >
                 <TableCell css={{ flex: 1.2 }}>{sample.sampleId.slice(0, 8)}</TableCell>
+                <TableCell data-component-id="zala.samples.started_at" css={{ flex: 0.9 }}>
+                  <span title={startedAtTitle(sample.startedAt)}>{formatStartedAt(sample.startedAt)}</span>
+                </TableCell>
+                <TableCell data-component-id="zala.samples.truncated" css={{ flex: 0.7 }}>
+                  {sample.truncated ? (
+                    <span title={sample.stopReason ?? undefined}>
+                      <Tag componentId="zala.samples.truncated_tag" color="coral">
+                        {truncationText(sample)}
+                      </Tag>
+                    </span>
+                  ) : (
+                    NO_VALUE
+                  )}
+                </TableCell>
+                <TableCell data-component-id="zala.samples.reasoning" css={{ flex: 0.8 }}>
+                  <span title={reasoningTitle(sample)}>{reasoningText(sample)}</span>
+                </TableCell>
                 <TableCell data-component-id="zala.samples.scorer" css={{ flex: 1.2 }}>
                   {scorerVerdictText(sample)}
                 </TableCell>

@@ -15,7 +15,9 @@
  *   `zala.judge.*`, `zala.perf.*`, `inspect.*` и разрезы); artifact
  *   `metrics.json` через `fetchMetricsJson` (`api.ts`) обогащает их
  *   `value`/`ci`/`n`/`status` (§3.6, ревизия 2026-11-04);
- * - сэмплы — `GET /runs/{run_id}/samples` через `getRunSamples` (`jobsApi.ts`);
+ * - сэмплы — `GET /runs/{run_id}/samples` через `fetchRunSamples` (`runsApi.ts`);
+ *   у идущего прогона они не запрашиваются, `pending` показывается сообщением
+ *   (Ф11 §4.1);
  * - переименование — `PATCH /runs/{run_id}` через `renameRun` (`jobsApi.ts`),
  *   логика повторяет `ZalaPage.tsx:1790-1900` (Enter — сохранить, Esc — отмена).
  *
@@ -37,9 +39,10 @@ import {
 
 import { getAjaxUrl } from '../../common/utils/FetchUtils';
 import { fetchMetricsJson } from '../api';
-import { getGroup, getRunSamples, renameRun } from '../jobsApi';
-import type { ZalaGroup, ZalaRunSample } from '../jobsApi';
-import type { RunRowData } from './runsApi';
+import { getGroup, renameRun } from '../jobsApi';
+import type { ZalaGroup } from '../jobsApi';
+import { fetchRunSamples } from './runsApi';
+import type { RunRowData, RunSampleData, RunSamplesData } from './runsApi';
 import { toCompareRun } from './compare';
 import { JudgeModal } from './JudgeModal';
 import { SamplesTable } from './SamplesTable';
@@ -542,8 +545,13 @@ const loadMetricsFromArtifact = async (runId: string): Promise<RunMetric[]> => {
   return mergeMetrics(raw, metricsFromReport(report));
 };
 
-/** Загрузчик сэмплов по умолчанию: `GET /runs/{run_id}/samples`. */
-const loadSamplesFromService = (runId: string): Promise<ZalaRunSample[]> => getRunSamples(runId);
+/**
+ * Загрузчик сэмплов по умолчанию: `GET /runs/{run_id}/samples` (Ф11 §2.1).
+ *
+ * Возвращает не только сэмплы, но и `pending`: у идущего прогона `.eval` ещё
+ * не залит, и это не ошибка.
+ */
+const loadSamplesFromService = (runId: string): Promise<RunSamplesData> => fetchRunSamples(runId);
 
 /** Загрузчик группы по умолчанию: `GET /groups/{group_id}`. */
 const loadGroupFromService = (groupId: string): Promise<ZalaGroup> => getGroup(groupId);
@@ -587,6 +595,14 @@ const TABS: ReadonlyArray<{ id: InspectorTab; label: string; componentId: string
 /** Сколько последних сэмплов показывает «Обзор» (§3.6). */
 export const SAMPLES_PREVIEW = 10;
 
+/**
+ * Ф11 §4.1: сэмплов ещё нет — прогон идёт или сервис ответил `pending`.
+ *
+ * Одно сообщение на оба случая: `pending` оставлен для обратной совместимости
+ * со старым сервисом, который отдавал 404 на идущем прогоне.
+ */
+export const SAMPLES_PENDING_TEXT = 'Прогон ещё идёт — сэмплы появятся после завершения';
+
 export interface RunInspectorProps {
   /** Строка прогона (§3.2). */
   run: RunRow;
@@ -612,7 +628,7 @@ export interface RunInspectorProps {
   onRenamed?: (runId: string, runName: string) => void;
   /** Инжекция загрузчиков (тесты); по умолчанию — artifact/сервис. */
   loadMetrics?: (runId: string) => Promise<RunMetric[]>;
-  loadSamples?: (runId: string) => Promise<ZalaRunSample[]>;
+  loadSamples?: (runId: string) => Promise<RunSamplesData>;
   loadGroup?: (groupId: string) => Promise<ZalaGroup>;
 }
 
@@ -942,8 +958,10 @@ export const RunInspector = ({
   }, []);
   const [metrics, setMetrics] = useState<RunMetric[]>([]);
   const [metricsLoading, setMetricsLoading] = useState<boolean>(true);
-  const [samples, setSamples] = useState<ZalaRunSample[]>([]);
+  const [samples, setSamples] = useState<RunSampleData[]>([]);
   const [samplesError, setSamplesError] = useState<string | null>(null);
+  /** Ф11 §4.1: сэмплов ещё нет — прогон идёт или сервис ответил `pending`. */
+  const [samplesPending, setSamplesPending] = useState<boolean>(false);
   const [displayName, setDisplayName] = useState<string>(run.run_name);
   const [renameEditing, setRenameEditing] = useState<boolean>(false);
   const [renameValue, setRenameValue] = useState<string>('');
@@ -986,10 +1004,21 @@ export const RunInspector = ({
     let cancelled = false;
     setSamplesError(null);
     setSamples([]);
+    // Ф11 §4.1: у идущего прогона `.eval` заливается в конце — сервис не
+    // дёргаем вовсе, иначе получаем ложную ошибку «сэмплов нет».
+    if (run.status === 'RUNNING') {
+      setSamplesPending(true);
+      return () => {
+        cancelled = true;
+      };
+    }
+    setSamplesPending(false);
     loadSamples(run.run_id)
       .then((result) => {
         if (!cancelled) {
-          setSamples(result);
+          setSamples(result.samples);
+          // §4.1: `pending=true` — то же сообщение, что и для RUNNING.
+          setSamplesPending(result.pending);
         }
       })
       .catch((e: unknown) => {
@@ -1000,7 +1029,7 @@ export const RunInspector = ({
     return () => {
       cancelled = true;
     };
-  }, [run.run_id, loadSamples]);
+  }, [run.run_id, run.status, loadSamples]);
 
   const startRename = useCallback((currentName: string) => {
     setRenameValue(currentName);
@@ -1130,15 +1159,17 @@ export const RunInspector = ({
     </div>
   );
 
-  const renderSamples = (items: ZalaRunSample[], withOpenAll: boolean) => (
+  const renderSamples = (items: RunSampleData[], withOpenAll: boolean) => (
     <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.xs }}>
       <div css={{ display: 'flex', alignItems: 'center', gap: theme.spacing.sm, flexWrap: 'wrap' }}>
         <Typography.Title level={5} css={{ marginBottom: 0 }}>
           Сэмплы
         </Typography.Title>
-        <Typography.Text size="sm" color="secondary">
-          {items.length} из {samples.length}
-        </Typography.Text>
+        {!samplesPending && (
+          <Typography.Text size="sm" color="secondary">
+            {items.length} из {samples.length}
+          </Typography.Text>
+        )}
         {withOpenAll && (
           <Button componentId="zala.run.inspector.samples.open_all" size="small" onClick={openSamples}>
             Открыть все
@@ -1150,7 +1181,14 @@ export const RunInspector = ({
           Сэмплы недоступны: {samplesError}
         </Typography.Text>
       )}
-      {!samplesError && items.length === 0 && (
+      {!samplesError && samplesPending && (
+        <div data-component-id="zala.run.inspector.samples.pending">
+          <Typography.Text size="sm" color="secondary">
+            {SAMPLES_PENDING_TEXT}
+          </Typography.Text>
+        </div>
+      )}
+      {!samplesError && !samplesPending && items.length === 0 && (
         <Typography.Text size="sm" color="secondary">
           Сэмплов пока нет
         </Typography.Text>
@@ -1438,7 +1476,14 @@ export const RunInspector = ({
 
       {/* 5. Сэмплы: 10 последних на «Обзоре», все — на вкладке «Сэмплы». */}
       {tab === 'overview' && renderSamples(previewSamples, true)}
-      {tab === 'samples' && <SamplesTable samples={samples} onJudge={() => setJudgeOpen(true)} />}
+      {tab === 'samples' && samplesPending && (
+        <div data-component-id="zala.run.inspector.samples.pending">
+          <Typography.Text size="sm" color="secondary">
+            {SAMPLES_PENDING_TEXT}
+          </Typography.Text>
+        </div>
+      )}
+      {tab === 'samples' && !samplesPending && <SamplesTable samples={samples} onJudge={() => setJudgeOpen(true)} />}
       {!metricsLoading && tab === 'overview' && sections.length > 0 && (
         <Button
           componentId="zala.run.inspector.metrics.open_all"

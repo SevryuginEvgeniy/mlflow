@@ -9,10 +9,10 @@ import userEvent from '@testing-library/user-event';
 import { renderWithIntl } from '@mlflow/mlflow/src/common/utils/TestUtils.react18';
 import { DesignSystemProvider } from '@databricks/design-system';
 
-import type { ZalaRunSample } from '../jobsApi';
+import type { RunSampleData } from './runsApi';
 import { SamplesTable } from './SamplesTable';
 
-const sample = (overrides: Partial<ZalaRunSample> = {}): ZalaRunSample => ({
+const sample = (overrides: Partial<RunSampleData> = {}): RunSampleData => ({
   sampleId: 'sample-0001-aaaa',
   input: 'вопрос 1',
   output: 'ответ 1',
@@ -27,10 +27,16 @@ const sample = (overrides: Partial<ZalaRunSample> = {}): ZalaRunSample => ({
   judgeKind: null,
   judgeInputTokens: null,
   judgeOutputTokens: null,
+  startedAt: null,
+  stopReason: null,
+  truncated: false,
+  reasoningTokens: null,
+  reasoningTokensEstimated: null,
+  reasoningChars: null,
   ...overrides,
 });
 
-const renderTable = (samples: ZalaRunSample[], onJudge?: () => void) => {
+const renderTable = (samples: RunSampleData[], onJudge?: () => void) => {
   renderWithIntl(
     <DesignSystemProvider>
       <SamplesTable samples={samples} onJudge={onJudge} />
@@ -89,6 +95,34 @@ describe('E32: таблица сэмплов', () => {
   it('E32: числовой вердикт скорера — число', () => {
     renderTable([sample({ score: 0.62, scorerName: 'exact_match', verdict: 0.62 })]);
     expect(screen.getByText('0.62')).toBeTruthy();
+  });
+
+  it('Ф11 §4.1: колонки времени, обрезки и reasoning на месте', () => {
+    renderTable([sample()]);
+    expect(screen.getByText('Начало')).toBeTruthy();
+    expect(screen.getByText('Обрезка')).toBeTruthy();
+    expect(screen.getByText('Reasoning')).toBeTruthy();
+  });
+
+  it('Ф11 §4.1: время начала показывается, неизвестное — прочерк', () => {
+    const started = new Date(2026, 10, 10, 9, 14, 7).getTime();
+    renderTable([sample({ startedAt: started })]);
+    expect(screen.getByText('09:14:07')).toBeTruthy();
+    renderTable([sample({ sampleId: 'sample-0002-bbbb' })]);
+    expect(screen.getAllByText('—').length).toBeGreaterThan(0);
+  });
+
+  it('Ф11 §4.1: обрезка помечается, причина остановки — в подсказке', () => {
+    renderTable([sample({ truncated: true, stopReason: 'max_tokens' })]);
+    const tag = screen.getByText('обрезано').closest('[title]');
+    expect(tag?.getAttribute('title')).toBe('max_tokens');
+  });
+
+  it('Ф11 §4.1: точный reasoning без ≈, оценка — с ≈ и подсказкой', () => {
+    renderTable([sample({ reasoningTokens: 123 })]);
+    expect(screen.getByText('123').getAttribute('title')).toBe('точное значение от провайдера');
+    renderTable([sample({ sampleId: 'sample-0002-bbbb', reasoningTokensEstimated: 456 })]);
+    expect(screen.getByText('≈456').getAttribute('title')).toBe('оценка по тексту reasoning');
   });
 
   it('E32: кнопка «Оценить прогон» вызывает onJudge', async () => {
