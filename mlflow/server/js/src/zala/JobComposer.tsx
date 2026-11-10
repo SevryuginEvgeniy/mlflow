@@ -550,7 +550,7 @@ export const JobComposer = ({
                 validationState={err('sampleLimit') ? 'error' : undefined}
               />
             </Field>
-            <Field label="Перемешать" hint="Случайная подвыборка по seed; нужен лимит сэмплов." htmlFor="zala-jobs-shuffle">
+            <Field label="Перемешать" htmlFor="zala-jobs-shuffle">
               <Checkbox
                 id="zala-jobs-shuffle"
                 componentId="zala.jobs.form.shuffle"
