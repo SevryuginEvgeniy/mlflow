@@ -15,7 +15,7 @@
  * на компонентах дизайн-системы — пропсом. Динамические id собираются
  * заранее в `useMemo` (GOTCHAS п.202, п.209).
  */
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Button,
@@ -29,7 +29,7 @@ import {
   SimpleSelectOption,
 } from '@databricks/design-system';
 
-import type { ZalaJob } from './jobsApi';
+import type { ZalaJob, ZalaJobActivity } from './jobsApi';
 import { judgeKindsLabel } from './jobsApi';
 import type { JobStatus } from './jobComposer/ui';
 import { Banner, EmptyState, StatusBadge, useTokens } from './jobComposer/ui';
@@ -241,6 +241,76 @@ const formatDuration = (startedAt: string | null, finishedAt: string | null): st
   return `${seconds}с`;
 };
 
+/**
+ * Часы ожидания `м:сс` (спека §UI: `1:12`, `5:20`). Ведущий ноль минут —
+ * только там, где спека пишет его сама (`02:14` у ожидания модели и остатка
+ * до watchdog): это счётчик, а не длительность.
+ */
+const formatIdleClock = (seconds: number, pad = false): string => {
+  const total = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  const mm = pad ? String(minutes).padStart(2, '0') : String(minutes);
+  const ss = String(rest).padStart(2, '0');
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
+/** Возраст события словами: `4 с назад`, `3 мин назад`. */
+const formatIdleAgo = (seconds: number): string => {
+  const total = Math.max(0, Math.floor(seconds));
+  if (total < 60) {
+    return `${total} с назад`;
+  }
+  return `${Math.floor(total / 60)} мин назад`;
+};
+
+/** Скорость вызова: `38,2 tok/s` (десятичная запятая, как в спеке). */
+const formatTokensPerSec = (value: number): string => `${value.toFixed(1).replace('.', ',')} tok/s`;
+
+/** Тон второй линии по состоянию (спека §UI). */
+const activityTone = (state: ZalaJobActivity['state']): 'normal' | 'warn' | 'danger' | 'muted' => {
+  if (state === 'retrying' || state === 'quiet') {
+    return 'warn';
+  }
+  if (state === 'stalled') {
+    return 'danger';
+  }
+  if (state === 'finished') {
+    return 'muted';
+  }
+  return 'normal';
+};
+
+/**
+ * Текст второй линии. Формулировки — из спеки §UI дословно; отсутствующие
+ * данные не подменяются выдумкой (E8): нет скорости — нет хвоста про tok/s.
+ */
+const activityText = (activity: ZalaJobActivity): string => {
+  const idle = formatIdleClock(activity.idleS);
+  const calls = activity.callsTotal ?? 0;
+  const speed = activity.lastCallTokensPerSec;
+  const speedTail = speed == null ? '' : ` · последний ${formatTokensPerSec(speed)}`;
+  switch (activity.state) {
+    case 'starting':
+      return 'Запуск · сэмпл ещё не начался';
+    case 'waiting_model':
+      return calls === 0
+        ? `Первый вызов · ждём ${formatIdleClock(activity.idleS, true)} · воркер жив`
+        : `Ожидаем модель · ${formatIdleClock(activity.idleS, true)} · вызовов ${calls}${speedTail}`;
+    case 'retrying':
+      return `Повтор ${activity.retriesTotal ?? '—'}${activity.lastError ? ` · ${activity.lastError}` : ''} · событие ${formatIdleAgo(activity.idleS)}`;
+    case 'quiet':
+      return `Тихо ${idle} · воркер жив${speed == null ? '' : ` · последний вызов ${formatTokensPerSec(speed)}`}`;
+    case 'stalled':
+      return `Нет событий ${idle} · возможно завис`;
+    case 'finished':
+      return `Завершено · вызовов ${calls}`;
+    default:
+      return `Работает · событие ${formatIdleAgo(activity.idleS)} · вызовов ${calls}${speedTail}`;
+  }
+};
+
 /** Фокус в панель «Новая задача» (T-S1). */
 const focusComposer = (): void => {
   const target =
@@ -274,6 +344,156 @@ const ProgressBar = ({ value, max, tone }: ProgressBarProps) => {
       css={{ height: 4, borderRadius: 2, background: t.color.border, overflow: 'hidden' }}
     >
       <div css={{ width: `${percent}%`, height: '100%', background: t.color[tone] }} />
+    </div>
+  );
+};
+
+interface JobActivityRowProps {
+  activity: ZalaJobActivity;
+  expanded: boolean;
+  onToggle: () => void;
+}
+
+/**
+ * Вторая линия running-строки: что происходит внутри текущего сэмпла.
+ *
+ * Состояние и `idleS` считает сервер, поэтому строка не врёт после
+ * перезагрузки страницы и на скрытой вкладке. Тон выносится в `data-tone`:
+ * `css`-проп в jest не компилируется (GOTCHAS п.223), а цвет остаётся
+ * проверяемым.
+ */
+export const JobActivityRow = ({ activity, expanded, onToggle }: JobActivityRowProps) => {
+  const t = useTokens();
+  const tone = activityTone(activity.state);
+  const color =
+    tone === 'warn'
+      ? t.color.warn
+      : tone === 'danger'
+        ? t.color.danger
+        : tone === 'muted'
+          ? t.color.muted
+          : t.color.text;
+  return (
+    <div
+      role="cell"
+      data-component-id="zala.jobs.row.live"
+      data-tone={tone}
+      title={activityText(activity)}
+      css={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: t.space.xs,
+        padding: `0 ${t.space.sm}px ${t.space.xs}px`,
+        fontSize: t.fontSize.caption,
+        color,
+        minWidth: 0,
+      }}
+    >
+      <Button
+        componentId="zala.jobs.row.live.toggle"
+        type="tertiary"
+        aria-expanded={expanded}
+        aria-label={expanded ? 'Свернуть историю вызовов' : 'Раскрыть историю вызовов'}
+        icon={expanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
+        onClick={onToggle}
+      />
+      <span css={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{activityText(activity)}</span>
+    </div>
+  );
+};
+
+interface JobActivityCallsProps {
+  activity: ZalaJobActivity;
+}
+
+/** Время вызова `чч:мм:сс` — только для истории, без даты. */
+const formatCallTime = (value: string | null | undefined): string => {
+  if (!value) {
+    return '—';
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return '—';
+  }
+  return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+};
+
+/** Секунды с одним знаком: `12,5 с`. */
+const formatSeconds = (value: number | null | undefined): string =>
+  value == null ? '—' : `${value.toFixed(1).replace('.', ',')} с`;
+
+/**
+ * Раскрытие строки: таблица последних вызовов модели и итоги по прогону.
+ *
+ * Строки берутся из `recentCalls` — сервер держит ограниченный хвост (10
+ * записей) и отдаёт его целиком, поэтому таблица не досочиняется из
+ * `last_call_*`. Пустая история — одна строка «Вызовов ещё нет»: пустая
+ * таблица без объяснения читается как поломка. Суммы по прогону остаются в
+ * футере и за значения вызова не выдаются.
+ */
+export const JobActivityCalls = ({ activity }: JobActivityCallsProps) => {
+  const t = useTokens();
+  const calls = activity.recentCalls ?? [];
+  const watchdog = activity.watchdogRemainingS;
+  const cell = { padding: `${t.space.xs}px ${t.space.sm}px`, fontSize: t.fontSize.caption, color: t.color.text };
+  const head = { ...cell, color: t.color.muted, fontWeight: t.fontWeight.bold };
+  return (
+    <div
+      role="cell"
+      data-component-id="zala.jobs.row.live_calls"
+      css={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: t.space.xs,
+        padding: `${t.space.xs}px ${t.space.sm}px ${t.space.sm}px ${t.space.xl}px`,
+        background: t.color.surface2,
+        borderBottom: hairline(t.color.border),
+      }}
+    >
+      <table css={{ borderCollapse: 'collapse', width: '100%', textAlign: 'left' }}>
+        <thead>
+          <tr>
+            <th css={head}>#</th>
+            <th css={head}>Начало</th>
+            <th css={head}>Длительность</th>
+            <th css={head}>input</th>
+            <th css={head}>output</th>
+            <th css={head}>reasoning</th>
+            <th css={head}>tok/s</th>
+            <th css={head}>Итог</th>
+          </tr>
+        </thead>
+        <tbody>
+          {calls.length === 0 ? (
+            <tr>
+              <td css={{ ...cell, color: t.color.muted }} colSpan={8}>
+                Вызовов ещё нет
+              </td>
+            </tr>
+          ) : (
+            calls.map((call) => (
+              <tr key={call.index}>
+                <td css={{ ...cell, color: t.color.muted }}>{call.index}</td>
+                <td css={cell}>{formatCallTime(call.startedAt)}</td>
+                <td css={cell}>{formatSeconds(call.durationS)}</td>
+                <td css={cell}>{call.inputTokens ?? '—'}</td>
+                <td css={cell}>{call.outputTokens ?? '—'}</td>
+                <td css={cell}>{call.reasoningTokens ?? '—'}</td>
+                <td css={cell}>{call.tokensPerSec == null ? '—' : formatTokensPerSec(call.tokensPerSec)}</td>
+                <td css={{ ...cell, color: call.outcome && call.outcome !== 'ok' ? t.color.danger : t.color.muted }}>
+                  {call.outcome || '—'}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+      <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>
+        всего вызовов {activity.callsTotal ?? '—'} · средняя{' '}
+        {activity.tokensPerSecAvg == null ? '—' : formatTokensPerSec(activity.tokensPerSecAvg)} · сумма out{' '}
+        {activity.outputTokens ?? '—'} · повторов {activity.retriesTotal ?? '—'} · до watchdog{' '}
+        {watchdog == null ? 'без лимита' : formatIdleClock(watchdog, true)}
+      </span>
     </div>
   );
 };
@@ -385,6 +605,14 @@ export const JobsTable = ({
   const allSelected = jobs.length > 0 && jobs.every((job) => selected.has(job.jobId));
   const someSelected = jobs.some((job) => selected.has(job.jobId));
 
+  // Раскрытие истории вызовов — локальное: она живёт в строке и не переживает
+  // перезагрузку, в отличие от раскрытия групп (тем владеет страница).
+  const [expandedLive, setExpandedLive] = useState<string[]>([]);
+  const onToggleLive = (jobId: string): void =>
+    setExpandedLive((current) =>
+      current.includes(jobId) ? current.filter((id) => id !== jobId) : [...current, jobId],
+    );
+
   const offset = (page - 1) * pageSize;
   const shownTo = Math.min(offset + jobs.length, total);
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
@@ -427,6 +655,10 @@ export const JobsTable = ({
   const renderJobRow = (job: ZalaJob) => {
     const isSelected = selected.has(job.jobId);
     const status = toJobStatus(job.status);
+    // Активность показываем только у running: у терминальной задачи сервер её
+    // не отдаёт, и вторая линия там была бы враньём (E7).
+    const liveActivity = job.status === 'running' ? job.activity : null;
+    const liveExpanded = expandedLive.includes(job.jobId);
     const roleEntries = Object.entries(job.modelRoles || {});
     const rolesTitle =
       roleEntries.length > 0 ? roleEntries.map(([role, roleModel]) => `${role}: ${roleModel}`).join('\n') : undefined;
@@ -450,189 +682,207 @@ export const JobsTable = ({
         data-component-id="zala.jobs.table.row"
         css={{
           display: 'flex',
-          alignItems: 'center',
-          gap: t.space.xs,
-          minHeight: ROW_HEIGHT,
-          padding: `0 ${t.space.sm}px`,
-          paddingLeft: nested ? t.space.lg : t.space.sm,
+          flexDirection: 'column',
           borderBottom: hairline(t.color.border),
           borderLeft: nested ? `2px solid ${t.color.border}` : '2px solid transparent',
           background: isSelected ? t.color.accentSoft : 'transparent',
           '&:hover': { background: isSelected ? t.color.accentSoft : t.color.surface2 },
         }}
       >
-        <div role="cell" css={{ width: 20, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
-          <Checkbox
-            componentId="zala.jobs.table.row.checkbox"
-            isChecked={isSelected}
-            onChange={(checked) => onToggle(job.jobId, checked)}
-            aria-label={`Выбрать задачу ${shortId(job.jobId)}`}
-          />
-        </div>
-        <div role="cell" css={{ flex: 3, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
-          <div css={{ display: 'flex', alignItems: 'center', gap: t.space.xs, minWidth: 0 }}>
+        {/* `role="presentation"`: ячейки остаются прямыми потомками строки в
+            дереве доступности, хотя строка стала колонкой ради второй линии. */}
+        <div
+          role="presentation"
+          css={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: t.space.xs,
+            minHeight: ROW_HEIGHT,
+            padding: `0 ${t.space.sm}px`,
+            paddingLeft: nested ? t.space.lg : t.space.sm,
+          }}
+        >
+          <div role="cell" css={{ width: 20, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+            <Checkbox
+              componentId="zala.jobs.table.row.checkbox"
+              isChecked={isSelected}
+              onChange={(checked) => onToggle(job.jobId, checked)}
+              aria-label={`Выбрать задачу ${shortId(job.jobId)}`}
+            />
+          </div>
+          <div role="cell" css={{ flex: 3, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+            <div css={{ display: 'flex', alignItems: 'center', gap: t.space.xs, minWidth: 0 }}>
+              <span
+                css={{
+                  fontSize: t.fontSize.body,
+                  color: t.color.text,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {job.taskName}
+              </span>
+              <span
+                css={{
+                  flexShrink: 0,
+                  padding: `0 ${t.space.xs}px`,
+                  fontSize: t.fontSize.caption,
+                  color: t.color.muted,
+                  background: t.color.surface2,
+                  border: hairline(t.color.border),
+                  borderRadius: t.radius,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {jobDatasetLabel(job)}
+              </span>
+            </div>
             <span
               css={{
-                fontSize: t.fontSize.body,
-                color: t.color.text,
+                fontSize: t.fontSize.caption,
+                color: t.color.muted,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
               }}
             >
-              {job.taskName}
-            </span>
-            <span
-              css={{
-                flexShrink: 0,
-                padding: `0 ${t.space.xs}px`,
-                fontSize: t.fontSize.caption,
-                color: t.color.muted,
-                background: t.color.surface2,
-                border: hairline(t.color.border),
-                borderRadius: t.radius,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {jobDatasetLabel(job)}
+              {shortId(job.jobId)} · {jobDescription(job)}
             </span>
           </div>
-          <span
+          <div
+            role="cell"
+            title={rolesTitle}
             css={{
-              fontSize: t.fontSize.caption,
-              color: t.color.muted,
+              flex: 1.5,
+              minWidth: 70,
+              fontSize: t.fontSize.body,
+              color: t.color.text,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
             }}
           >
-            {shortId(job.jobId)} · {jobDescription(job)}
-          </span>
-        </div>
-        <div
-          role="cell"
-          title={rolesTitle}
-          css={{
-            flex: 1.5,
-            minWidth: 70,
-            fontSize: t.fontSize.body,
-            color: t.color.text,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {job.model}
-        </div>
-        <div role="cell" css={{ flex: 1.2, minWidth: 84, display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <StatusBadge status={status} label={scheduledLater ? 'отложена' : undefined} />
-          {job.status === 'running' ? (
-            <>
-              <ProgressBar value={job.progressDone} max={job.progressTotal ?? job.progressDone + 1} tone="accent" />
-              <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>
-                {job.progressDone}/{job.progressTotal ?? '?'}
-              </span>
-            </>
-          ) : null}
-          {/* Ф9 V4: отложенная задача — бейдж «отложена» и одна строка
+            {job.model}
+          </div>
+          <div role="cell" css={{ flex: 1.2, minWidth: 84, display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <StatusBadge status={status} label={scheduledLater ? 'отложена' : undefined} />
+            {job.status === 'running' ? (
+              <>
+                <ProgressBar value={job.progressDone} max={job.progressTotal ?? job.progressDone + 1} tone="accent" />
+                <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>
+                  {job.progressDone}/{job.progressTotal ?? '?'}
+                </span>
+              </>
+            ) : null}
+            {/* Ф9 V4: отложенная задача — бейдж «отложена» и одна строка
               «14:30 · через 2 ч»; «ждёт воркера» в этом случае не нужен. */}
-          {scheduledLater ? (
-            <span css={{ fontSize: t.fontSize.caption, color: t.color.warn }}>
-              {scheduledTime} · {countdown}
-            </span>
-          ) : job.status === 'pending' ? (
-            <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>
-              {job.queueAhead > 0 ? `ждёт воркера · ${job.queueAhead} впереди` : 'ждёт воркера'}
-            </span>
-          ) : null}
-          {job.status === 'partial' ? (
-            <span css={{ fontSize: t.fontSize.caption, color: t.color.warn }}>
-              {job.progressTotal != null ? `${job.progressDone} из ${job.progressTotal} сэмплов, прервано` : 'прервано'}
-            </span>
-          ) : null}
+            {scheduledLater ? (
+              <span css={{ fontSize: t.fontSize.caption, color: t.color.warn }}>
+                {scheduledTime} · {countdown}
+              </span>
+            ) : job.status === 'pending' ? (
+              <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>
+                {job.queueAhead > 0 ? `ждёт воркера · ${job.queueAhead} впереди` : 'ждёт воркера'}
+              </span>
+            ) : null}
+            {job.status === 'partial' ? (
+              <span css={{ fontSize: t.fontSize.caption, color: t.color.warn }}>
+                {job.progressTotal != null
+                  ? `${job.progressDone} из ${job.progressTotal} сэмплов, прервано`
+                  : 'прервано'}
+              </span>
+            ) : null}
+          </div>
+          <div role="cell" css={{ flex: 1.4, minWidth: 76, display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
+            <span css={{ fontSize: t.fontSize.body, color: t.color.text }}>{created.date}</span>
+            {created.time ? (
+              <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>{created.time}</span>
+            ) : null}
+          </div>
+          <div role="cell" css={{ flex: 1, minWidth: 60, fontSize: t.fontSize.body, color: t.color.text }}>
+            {formatDuration(job.startedAt, job.finishedAt)}
+          </div>
+          <div role="cell" css={{ flex: 0.7, minWidth: 44, fontSize: t.fontSize.body, color: t.color.text }}>
+            {job.attempts}
+          </div>
+          <div
+            role="cell"
+            title={job.error ?? undefined}
+            css={{
+              flex: 2,
+              minWidth: 56,
+              fontSize: t.fontSize.caption,
+              color: job.error ? t.color.danger : t.color.muted,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {job.error || '—'}
+          </div>
+          <div
+            role="cell"
+            css={{
+              flex: 1.6,
+              minWidth: 64,
+              display: 'flex',
+              justifyContent: 'flex-end',
+              opacity: hasToken ? 1 : 0.55,
+            }}
+          >
+            {job.status === 'running' ? (
+              <Button componentId="zala.jobs.cancel" onClick={() => onCancel(job.jobId)} disabled={!hasToken}>
+                Остановить
+              </Button>
+            ) : (
+              <DropdownMenu.Root modal={false}>
+                <DropdownMenu.Trigger asChild>
+                  <Button componentId="zala.jobs.row_menu" aria-label={`Действия с задачей ${shortId(job.jobId)}`}>
+                    …
+                  </Button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Content side="left">
+                  <DropdownMenu.Item
+                    componentId="zala.jobs.cancel"
+                    disabled={!hasToken || !canCancel}
+                    onSelect={() => onCancel(job.jobId)}
+                  >
+                    Отменить
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    componentId="zala.jobs.retry"
+                    disabled={!hasToken || !canRetry}
+                    onSelect={() => onRetry(job.jobId)}
+                  >
+                    Повторить
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    componentId="zala.jobs.delete"
+                    disabled={!hasToken || !canDelete}
+                    onSelect={() => onDelete(job.jobId)}
+                  >
+                    Удалить
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Separator />
+                  <DropdownMenu.Item
+                    componentId="zala.jobs.open_run"
+                    disabled={job.status === 'pending'}
+                    onSelect={() => onOpenRun(job.jobId)}
+                  >
+                    Открыть run
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
+            )}
+          </div>
         </div>
-        <div role="cell" css={{ flex: 1.4, minWidth: 76, display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
-          <span css={{ fontSize: t.fontSize.body, color: t.color.text }}>{created.date}</span>
-          {created.time ? (
-            <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>{created.time}</span>
-          ) : null}
-        </div>
-        <div role="cell" css={{ flex: 1, minWidth: 60, fontSize: t.fontSize.body, color: t.color.text }}>
-          {formatDuration(job.startedAt, job.finishedAt)}
-        </div>
-        <div role="cell" css={{ flex: 0.7, minWidth: 44, fontSize: t.fontSize.body, color: t.color.text }}>
-          {job.attempts}
-        </div>
-        <div
-          role="cell"
-          title={job.error ?? undefined}
-          css={{
-            flex: 2,
-            minWidth: 56,
-            fontSize: t.fontSize.caption,
-            color: job.error ? t.color.danger : t.color.muted,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {job.error || '—'}
-        </div>
-        <div
-          role="cell"
-          css={{
-            flex: 1.6,
-            minWidth: 64,
-            display: 'flex',
-            justifyContent: 'flex-end',
-            opacity: hasToken ? 1 : 0.55,
-          }}
-        >
-          {job.status === 'running' ? (
-            <Button componentId="zala.jobs.cancel" onClick={() => onCancel(job.jobId)} disabled={!hasToken}>
-              Остановить
-            </Button>
-          ) : (
-            <DropdownMenu.Root modal={false}>
-              <DropdownMenu.Trigger asChild>
-                <Button componentId="zala.jobs.row_menu" aria-label={`Действия с задачей ${shortId(job.jobId)}`}>
-                  …
-                </Button>
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Content side="left">
-                <DropdownMenu.Item
-                  componentId="zala.jobs.cancel"
-                  disabled={!hasToken || !canCancel}
-                  onSelect={() => onCancel(job.jobId)}
-                >
-                  Отменить
-                </DropdownMenu.Item>
-                <DropdownMenu.Item
-                  componentId="zala.jobs.retry"
-                  disabled={!hasToken || !canRetry}
-                  onSelect={() => onRetry(job.jobId)}
-                >
-                  Повторить
-                </DropdownMenu.Item>
-                <DropdownMenu.Item
-                  componentId="zala.jobs.delete"
-                  disabled={!hasToken || !canDelete}
-                  onSelect={() => onDelete(job.jobId)}
-                >
-                  Удалить
-                </DropdownMenu.Item>
-                <DropdownMenu.Separator />
-                <DropdownMenu.Item
-                  componentId="zala.jobs.open_run"
-                  disabled={job.status === 'pending'}
-                  onSelect={() => onOpenRun(job.jobId)}
-                >
-                  Открыть run
-                </DropdownMenu.Item>
-              </DropdownMenu.Content>
-            </DropdownMenu.Root>
-          )}
-        </div>
+        {/* Живая активность — только у running и только когда сервер её отдал:
+            у терминальной задачи второй линии нет (E7/E10). */}
+        {liveActivity ? (
+          <JobActivityRow activity={liveActivity} expanded={liveExpanded} onToggle={() => onToggleLive(job.jobId)} />
+        ) : null}
+        {liveActivity && liveExpanded ? <JobActivityCalls activity={liveActivity} /> : null}
       </div>
     );
   };

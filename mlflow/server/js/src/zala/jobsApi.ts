@@ -75,6 +75,69 @@ export const judgeKindsLabel = (kinds: string[]): string => {
   return `судья: ${parts.join(' + ')}`;
 };
 
+/** Состояния активности из спеки §Состояния и пороги. */
+export type ZalaJobActivityState =
+  | 'starting'
+  | 'waiting_model'
+  | 'working'
+  | 'retrying'
+  | 'quiet'
+  | 'stalled'
+  | 'finished';
+
+/**
+ * Состояние активности прогона (спека 2026-11-10-job-activity.md §Контракт).
+ *
+ * Считает сервер по своим часам и отдаёт только для `running`-задач: клиент
+ * не знает порогов и не выводит состояние сам. Все поля, кроме `state` и
+ * `idleS`, опциональны — провайдер без usage оставляет их пустыми, и это
+ * законно (E8).
+ */
+/**
+ * Один завершённый вызов модели в истории раскрытия строки.
+ *
+ * `index` — номер вызова в прогоне (1, 2, …): по нему видно, что история
+ * обрезана. `outcome` — `ok` либо причина повтора. Остальные поля пусты,
+ * когда провайдер не отдал usage (E8).
+ */
+export interface ZalaJobActivityCall {
+  index: number;
+  startedAt?: string | null;
+  durationS?: number | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  reasoningTokens?: number | null;
+  tokensPerSec?: number | null;
+  outcome?: string | null;
+}
+
+export interface ZalaJobActivity {
+  state: ZalaJobActivityState;
+  /** Секунды с последнего события по часам сервера. */
+  idleS: number;
+  sampleId?: string | null;
+  sampleStartedAt?: string | null;
+  modelCallStartedAt?: string | null;
+  lastActivityAt?: string | null;
+  lastActivityKind?: string | null;
+  workerHeartbeatAt?: string | null;
+  /** Завершённых вызовов модели в этом job; `null` — данных ещё нет. */
+  callsTotal?: number | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  reasoningTokens?: number | null;
+  lastCallDurationS?: number | null;
+  lastCallOutputTokens?: number | null;
+  lastCallTokensPerSec?: number | null;
+  tokensPerSecAvg?: number | null;
+  retriesTotal?: number | null;
+  lastError?: string | null;
+  /** Остаток до watchdog, если он задан; в минус не уходит (E9). */
+  watchdogRemainingS?: number | null;
+  /** Последние вызовы модели, старые первыми; пусто — истории ещё нет. */
+  recentCalls?: ZalaJobActivityCall[];
+}
+
 /** Job очереди (JobOut из zalabench-api). */
 export interface ZalaJob {
   jobId: string;
@@ -110,6 +173,13 @@ export interface ZalaJob {
   queueAhead: number;
   /** Что оценивает судейский job (`single`/`pairwise`/`trajectory`); пусто у прогонов. */
   judgeKinds: string[];
+  /**
+   * Живая активность (спека 2026-11-10): только у `running`, иначе `null`.
+   *
+   * Необязательное поле — чтобы фикстуры старых тестов не пришлось править;
+   * `toZalaJob` всегда ставит `null`, когда сервер активности не отдал.
+   */
+  activity?: ZalaJobActivity | null;
 }
 
 /** Тело POST /jobs (JobCreate). */
@@ -181,6 +251,42 @@ export interface ZalaHealth {
   checks: Record<string, unknown>;
 }
 
+/** Запись истории вызовов из ответа сервиса (snake_case). */
+interface RawJobActivityCall {
+  index: number;
+  started_at?: string | null;
+  duration_s?: number | null;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  reasoning_tokens?: number | null;
+  tokens_per_sec?: number | null;
+  outcome?: string | null;
+}
+
+/** Строка `activity` из ответа сервиса (snake_case, спека §Контракт). */
+interface RawJobActivity {
+  state: string;
+  idle_s: number;
+  sample_id?: string | null;
+  sample_started_at?: string | null;
+  model_call_started_at?: string | null;
+  last_activity_at?: string | null;
+  last_activity_kind?: string | null;
+  worker_heartbeat_at?: string | null;
+  calls_total?: number | null;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  reasoning_tokens?: number | null;
+  last_call_duration_s?: number | null;
+  last_call_output_tokens?: number | null;
+  last_call_tokens_per_sec?: number | null;
+  tokens_per_sec_avg?: number | null;
+  retries_total?: number | null;
+  last_error?: string | null;
+  watchdog_remaining_s?: number | null;
+  recent_calls?: RawJobActivityCall[] | null;
+}
+
 /** Строка JobOut из ответа сервиса (snake_case). */
 interface RawJob {
   job_id: string;
@@ -204,7 +310,61 @@ interface RawJob {
   model_roles?: Record<string, string>;
   queue_ahead?: number;
   judge_kinds?: string[];
+  activity?: RawJobActivity | null;
 }
+
+/** Состояния, которые знает UI; неизвестное считаем `working`. */
+const ACTIVITY_STATES: readonly string[] = [
+  'starting',
+  'waiting_model',
+  'working',
+  'retrying',
+  'quiet',
+  'stalled',
+  'finished',
+];
+
+/** snake_case -> camelCase для `activity`; пустое поле остаётся `null`. */
+const toZalaJobActivity = (raw: RawJobActivity | null | undefined): ZalaJobActivity | null => {
+  if (!raw) {
+    return null;
+  }
+  const state = ACTIVITY_STATES.includes(raw.state) ? (raw.state as ZalaJobActivityState) : 'working';
+  return {
+    state,
+    idleS: raw.idle_s ?? 0,
+    sampleId: raw.sample_id ?? null,
+    sampleStartedAt: raw.sample_started_at ?? null,
+    modelCallStartedAt: raw.model_call_started_at ?? null,
+    lastActivityAt: raw.last_activity_at ?? null,
+    lastActivityKind: raw.last_activity_kind ?? null,
+    workerHeartbeatAt: raw.worker_heartbeat_at ?? null,
+    callsTotal: raw.calls_total ?? null,
+    inputTokens: raw.input_tokens ?? null,
+    outputTokens: raw.output_tokens ?? null,
+    reasoningTokens: raw.reasoning_tokens ?? null,
+    lastCallDurationS: raw.last_call_duration_s ?? null,
+    lastCallOutputTokens: raw.last_call_output_tokens ?? null,
+    lastCallTokensPerSec: raw.last_call_tokens_per_sec ?? null,
+    tokensPerSecAvg: raw.tokens_per_sec_avg ?? null,
+    retriesTotal: raw.retries_total ?? null,
+    lastError: raw.last_error ?? null,
+    watchdogRemainingS: raw.watchdog_remaining_s ?? null,
+    recentCalls: (raw.recent_calls ?? []).map(toZalaJobActivityCall),
+  };
+};
+
+/** snake_case -> camelCase для записи истории вызовов. */
+const toZalaJobActivityCall = (raw: RawJobActivityCall): ZalaJobActivityCall => ({
+  index: raw.index,
+  startedAt: raw.started_at ?? null,
+  durationS: raw.duration_s ?? null,
+  inputTokens: raw.input_tokens ?? null,
+  outputTokens: raw.output_tokens ?? null,
+  reasoningTokens: raw.reasoning_tokens ?? null,
+  tokensPerSec: raw.tokens_per_sec ?? null,
+  outcome: raw.outcome ?? null,
+});
 
 /** snake_case -> camelCase. */
 const toZalaJob = (raw: RawJob): ZalaJob => ({
@@ -229,6 +389,7 @@ const toZalaJob = (raw: RawJob): ZalaJob => ({
   modelRoles: raw.model_roles ?? {},
   queueAhead: raw.queue_ahead ?? 0,
   judgeKinds: raw.judge_kinds ?? [],
+  activity: toZalaJobActivity(raw.activity),
 });
 
 /**
