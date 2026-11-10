@@ -163,3 +163,52 @@ describe('E31: модалка «Оценить прогон»', () => {
     expect(await screen.findByText(/Неверный токен/)).toBeTruthy();
   });
 });
+
+/** Узел по `data-component-id` (GOTCHAS п.201: у div только он, не `componentId`). */
+const byComponentId = (componentId: string): HTMLElement => {
+  const node = document.querySelector<HTMLElement>(`[data-component-id="${componentId}"]`);
+  expect(node).not.toBeNull();
+  return node as HTMLElement;
+};
+
+/** Заполнить обязательные поля и отправить форму. */
+const submitWithJudge = async () => {
+  await openModelSelect();
+  await userEvent.click(await screen.findByText('DS-CLUSTER'));
+  await userEvent.click(screen.getByRole('checkbox', { name: 'single' }));
+  await userEvent.click(byComponentId('zala.judge.submit'));
+};
+
+describe('§2 спеки 2026-11-10: «разрешить модели судить саму себя»', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    sessionStorage.setItem(TOKEN_KEY, 'secret-token');
+    jest.mocked(listModels).mockResolvedValue(['GLM-CLUSTER', 'DS-CLUSTER']);
+    jest.mocked(createJudgeJob).mockResolvedValue(job('job-0001'));
+  });
+
+  it('чекбокс есть, по умолчанию выключен и объясняет последствие', () => {
+    renderModal();
+    const box = byComponentId('zala.judge.allow_self_judge') as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(screen.getByText('Разрешить модели судить саму себя')).toBeTruthy();
+    expect(screen.getByText(/вердикты помечаются и в рейтинг не идут/)).toBeTruthy();
+  });
+
+  it('по умолчанию allowSelfJudge не передаётся', async () => {
+    renderModal();
+    await submitWithJudge();
+    await waitFor(() => expect(createJudgeJob).toHaveBeenCalled());
+    const payload = jest.mocked(createJudgeJob).mock.calls[0][0];
+    expect(payload.allowSelfJudge ?? false).toBe(false);
+  });
+
+  it('после включения createJudgeJob получает allowSelfJudge: true', async () => {
+    renderModal();
+    await userEvent.click(byComponentId('zala.judge.allow_self_judge'));
+    expect((byComponentId('zala.judge.allow_self_judge') as HTMLInputElement).checked).toBe(true);
+    await submitWithJudge();
+    await waitFor(() => expect(createJudgeJob).toHaveBeenCalled());
+    expect(jest.mocked(createJudgeJob).mock.calls[0][0].allowSelfJudge).toBe(true);
+  });
+});

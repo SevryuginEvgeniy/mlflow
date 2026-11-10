@@ -73,6 +73,10 @@ const buildProps = (overrides: Partial<JobComposerProps> = {}): JobComposerProps
   setMaxTokens: jest.fn(),
   sampleLimit: '',
   setSampleLimit: jest.fn(),
+  shuffle: false,
+  setShuffle: jest.fn(),
+  allowSelfJudge: false,
+  setAllowSelfJudge: jest.fn(),
   reasoningEffort: 'auto',
   setReasoningEffort: jest.fn(),
   sandbox: 'auto',
@@ -147,8 +151,8 @@ describe('JobComposer', () => {
 
   it('P-S3: два датасета — плашка составного прогона и суммирующая сводка', () => {
     renderComposer({ selection: ['hle', 'longctx_stress'] });
-    expect(screen.getByText(/Выбрано 2 датасета — составной прогон/)).toBeTruthy();
-    expect(screen.getByText(/^2 датасета · GLM/)).toBeTruthy();
+    expect(screen.getByText(/составном прогоне: 2 пар/)).toBeTruthy();
+    expect(screen.getByText(/^в составном прогоне: 2 · GLM/)).toBeTruthy();
   });
 
   it('P-S4: расширенные параметры раскрыты — поля на месте', () => {
