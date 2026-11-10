@@ -138,6 +138,12 @@ export interface ZalaJobCreate {
   /** Ф5.8e: роли моделей (`judge`/`grader`/`user`) -> имя модели шлюза. */
   modelRoles?: Record<string, string>;
   /**
+   * §2 спеки 2026-11-10: разрешить роли-судье совпадать с моделью прогона.
+   *
+   * `false`/не задано — поле не передаётся, действует прежний запрет (422).
+   */
+  allowSelfJudge?: boolean;
+  /**
    * Тикет #27/#28: имя прогона (1–64 символа). Пусто/не задано — сервис
    * вычисляет дефолт `<dataset>-<model>-<ДД.ММ>`.
    */
@@ -396,6 +402,9 @@ export const createJob = async (payload: ZalaJobCreate, token: string): Promise<
   if (payload.modelRoles && Object.keys(payload.modelRoles).length > 0) {
     body['model_roles'] = payload.modelRoles;
   }
+  if (payload.allowSelfJudge) {
+    body['allow_self_judge'] = true;
+  }
   if (payload.name) {
     body['name'] = payload.name;
   }
@@ -521,6 +530,9 @@ export const createGroupJobs = async (
   }
   if (payload.modelRoles && Object.keys(payload.modelRoles).length > 0) {
     body['model_roles'] = payload.modelRoles;
+  }
+  if (payload.allowSelfJudge) {
+    body['allow_self_judge'] = true;
   }
   if (payload.name) {
     body['name'] = payload.name;

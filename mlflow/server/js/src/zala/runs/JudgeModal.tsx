@@ -65,6 +65,7 @@ export const JudgeModal = ({ runId, runModel, visible, onClose, onSubmitted }: J
   const [kinds, setKinds] = useState<JudgeKind[]>([]);
   const [referenceRunId, setReferenceRunId] = useState('');
   const [concurrency, setConcurrency] = useState(DEFAULT_CONCURRENCY);
+  const [allowSelfJudge, setAllowSelfJudge] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -138,6 +139,8 @@ export const JudgeModal = ({ runId, runModel, visible, onClose, onSubmitted }: J
           kinds,
           referenceRunId: kinds.includes('pairwise') ? referenceRunId.trim() : undefined,
           concurrency: parsedConcurrency,
+          // §2 спеки 2026-11-10: выключенный флаг не передаётся — прежний запрет.
+          ...(allowSelfJudge ? { allowSelfJudge: true } : {}),
         },
         token,
       );
@@ -152,7 +155,7 @@ export const JudgeModal = ({ runId, runModel, visible, onClose, onSubmitted }: J
     } finally {
       setSubmitting(false);
     }
-  }, [concurrency, judgeModel, kinds, onSubmitted, referenceRunId, runId]);
+  }, [allowSelfJudge, concurrency, judgeModel, kinds, onSubmitted, referenceRunId, runId]);
 
   return (
     <Modal
@@ -186,6 +189,21 @@ export const JudgeModal = ({ runId, runModel, visible, onClose, onSubmitted }: J
               Нет доступных моделей-судей
             </Typography.Text>
           )}
+        </div>
+
+        {/* §2 спеки 2026-11-10: осознанное разрешение судье оценивать свою же
+            модель; без отметки действует прежний запрет (422). */}
+        <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.xs }}>
+          <Checkbox
+            componentId="zala.judge.allow_self_judge"
+            isChecked={allowSelfJudge}
+            onChange={(checked) => setAllowSelfJudge(checked)}
+          >
+            Разрешить модели судить саму себя
+          </Checkbox>
+          <Typography.Text size="sm" color="secondary">
+            Судья совпадёт с моделью прогона: вердикты помечаются и в рейтинг не идут.
+          </Typography.Text>
         </div>
 
         <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.xs }}>

@@ -9,7 +9,7 @@
  */
 import { useMemo, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import { Alert, Button, Input, SimpleSelect, SimpleSelectOption, Typography } from '@databricks/design-system';
+import { Alert, Button, Checkbox, Input, SimpleSelect, SimpleSelectOption, Typography } from '@databricks/design-system';
 
 import type { ZalaDatasetSummary } from './datasetsApi';
 import type { ZalaEstimate } from './jobsApi';
@@ -84,12 +84,18 @@ export interface JobComposerProps {
   modelRoles: Record<string, string>;
   setModelRoles: Dispatch<SetStateAction<Record<string, string>>>;
   availableRoles: Record<string, string>;
+  /** §2 спеки 2026-11-10: разрешить роли-судье совпасть с моделью прогона. */
+  allowSelfJudge: boolean;
+  setAllowSelfJudge: Dispatch<SetStateAction<boolean>>;
   temperature: string;
   setTemperature: Dispatch<SetStateAction<string>>;
   maxTokens: string;
   setMaxTokens: Dispatch<SetStateAction<string>>;
   sampleLimit: string;
   setSampleLimit: Dispatch<SetStateAction<string>>;
+  /** §3 спеки 2026-11-10: случайная подвыборка по seed (только с лимитом). */
+  shuffle: boolean;
+  setShuffle: Dispatch<SetStateAction<boolean>>;
   reasoningEffort: string;
   setReasoningEffort: Dispatch<SetStateAction<string>>;
   sandbox: string;
@@ -163,6 +169,10 @@ export const JobComposer = ({
   setMaxTokens,
   sampleLimit,
   setSampleLimit,
+  shuffle,
+  setShuffle,
+  allowSelfJudge,
+  setAllowSelfJudge,
   reasoningEffort,
   setReasoningEffort,
   sandbox,
@@ -203,8 +213,22 @@ export const JobComposer = ({
     () => selection.filter((name) => serviceTasks.includes(name)),
     [selection, serviceTasks],
   );
-  // Составной прогон — только внешние датасеты (локальный таска не задаёт).
-  const isGroupRun = selectedExternalDatasets.length >= 2;
+  // §1 спеки 2026-11-10: пара (датасет, task) — единица составного прогона.
+  // Ключ локальной пары уже приходит как `dataset::task`.
+  const selectedLocalTasks = useMemo(
+    () =>
+      selection
+        .filter((name) => name.includes('::'))
+        .map((name) => {
+          const [dataset, task] = name.split('::');
+          return { dataset, task };
+        })
+        .filter(({ dataset }) => localTaskDatasets.some((item) => item.name === dataset)),
+    [selection, localTaskDatasets],
+  );
+  // Группа — две и более пары любого вида; служебные таски в неё не входят.
+  const groupPairCount = selectedExternalDatasets.length + selectedLocalTasks.length;
+  const isGroupRun = groupPairCount >= 2;
   // W5C §11.2: поля стресс-теста видны только при выборе longctx_stress.
   const isLongctx = isLongctxSelected(selection);
 
@@ -237,7 +261,11 @@ export const JobComposer = ({
   const canSubmit = hasToken && selection.length > 0 && errorCount === 0 && !isSubmitting;
 
   const summary = [
-    selection.length === 0 ? 'датасет не выбран' : isGroupRun ? `${selection.length} датасета` : selection[0],
+    selection.length === 0
+      ? 'датасет не выбран'
+      : isGroupRun
+        ? `в составном прогоне: ${groupPairCount}`
+        : selection[0],
     model,
     `${epochs} эпох`,
     estimateText ?? (estimateError ? 'оценка недоступна' : '…'),
@@ -393,8 +421,8 @@ export const JobComposer = ({
 
           {isGroupRun && (
             <Banner variant="warn" componentId="zala.jobs.form.group_banner">
-              Выбрано {selectedExternalDatasets.length} датасета — составной прогон. Задачи встанут отдельно на
-              каждый датасет, оценка времени суммируется.
+              В составном прогоне: {groupPairCount} пар «датасет + таск». Задачи встанут отдельно на каждую
+              пару, оценка времени суммируется.
             </Banner>
           )}
         </Section>
@@ -522,6 +550,14 @@ export const JobComposer = ({
                 validationState={err('sampleLimit') ? 'error' : undefined}
               />
             </Field>
+            <Field label="Перемешать" hint="Случайная подвыборка по seed; нужен лимит сэмплов." htmlFor="zala-jobs-shuffle">
+              <Checkbox
+                id="zala-jobs-shuffle"
+                componentId="zala.jobs.form.shuffle"
+                isChecked={shuffle}
+                onChange={(checked) => setShuffle(checked)}
+              />
+            </Field>
             <Field label="Thinking" htmlFor="zala-jobs-reasoning">
               <SimpleSelect
                 id="zala-jobs-reasoning"
@@ -580,6 +616,21 @@ export const JobComposer = ({
               </Stack>
             </Field>
           ) : null}
+
+          {/* §2 спеки 2026-11-10: осознанное разрешение судье оценивать свою
+              же модель; без отметки действует прежний запрет (422). */}
+          <Stack gap="xs">
+            <Checkbox
+              componentId="zala.jobs.form.allow_self_judge"
+              isChecked={allowSelfJudge}
+              onChange={(checked) => setAllowSelfJudge(checked)}
+            >
+              Разрешить модели судить саму себя
+            </Checkbox>
+            <Text tone="muted" size="caption">
+              Судья совпадёт с моделью прогона: вердикты помечаются и в рейтинг не идут.
+            </Text>
+          </Stack>
 
           <Field label="Время запуска" hint="Пусто — сразу; иначе задача ждёт назначенного времени." htmlFor="zala-jobs-scheduled-at">
             <Input

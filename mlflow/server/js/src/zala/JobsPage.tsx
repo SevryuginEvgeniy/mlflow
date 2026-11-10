@@ -321,6 +321,9 @@ export const JobsPage = () => {
   const [timeLimitMinutes, setTimeLimitMinutes] = useState<string>('');
   // Тикет #16: роли из реестра датасетов — только те, что нужны выбранным.
   const [modelRoles, setModelRoles] = useState<Record<string, string>>({});
+  // §2 спеки 2026-11-10: осознанно разрешить судье оценивать свою же модель.
+  // Дефолт `false` — прежний запрет (422) остаётся.
+  const [allowSelfJudge, setAllowSelfJudge] = useState<boolean>(false);
   // Ф5.8e: раскрытые строки таблицы (роли моделей не влезают в 12 колонок).
 
   // Ф5.1: ручки генерации. Основные — всегда на виду, расширенные — свёрнуты.
@@ -329,6 +332,9 @@ export const JobsPage = () => {
   const [maxTokens, setMaxTokens] = useState<string>('');
   // #31: первые N сэмплов датасета — smoke-прогон на подвыборке.
   const [sampleLimit, setSampleLimit] = useState<string>('');
+  // §3 спеки 2026-11-10: случайная подвыборка вместо первых N. Ручка имеет
+  // смысл только вместе с лимитом — без него это перемешивание всего датасета.
+  const [shuffle, setShuffle] = useState<boolean>(false);
   const [reasoningEffort, setReasoningEffort] = useState<string>('auto');
   // W2C: песочница агентских тасков. `auto` — ключ не передаём (W1B подставит).
   const [sandbox, setSandbox] = useState<string>('auto');
@@ -392,15 +398,29 @@ export const JobsPage = () => {
         .filter(({ dataset }) => localTaskDatasets.some((item) => item.name === dataset)),
     [selection, localTaskDatasets],
   );
-  // Составной прогон — только внешние датасеты (локальный таска не задаёт).
-  const isGroupRun = selectedExternalDatasets.length >= 2;
+  // §1 спеки 2026-11-10: элемент составного прогона — пара (датасет, task).
+  // Внешний датасет уходит как `dataset` (таск определяет сервис), локальный —
+  // как `dataset::task`: у локального датасета тасков несколько, и без таска
+  // пара неоднозначна. Служебные таски в группу не входят.
+  const groupPairs = useMemo(
+    () => [
+      ...selectedExternalDatasets.map((dataset) => ({ key: dataset, dataset, task: dataset })),
+      ...selectedLocalTasks.map(({ dataset, task }) => ({ key: `${dataset}::${task}`, dataset, task })),
+    ],
+    [selectedExternalDatasets, selectedLocalTasks],
+  );
+  // Две и более пары — один составной прогон с общим `group_id`.
+  const isGroupRun = groupPairs.length >= 2;
   // W5C §11.2: поля стресс-теста видны только при выборе longctx_stress.
   const isLongctx = isLongctxSelected(selection);
   // Тикет #16: роли — объединение ролей выбранных датасетов (роль -> описание).
+  // Спека 2026-11-10 §1: источник — все выбранные пары, а не только внешние
+  // датасеты: у локальных осей (o1_knowledge, o5_planning) тоже есть роль
+  // `judge`, и без неё селект роли у локального выбора не рисовался.
   const availableRoles = useMemo(() => {
     const roles: Record<string, string> = {};
-    for (const name of selectedExternalDatasets) {
-      const item = externalDatasets.find((option) => option.name === name);
+    for (const { dataset } of groupPairs) {
+      const item = datasetOptions.find((option) => option.name === dataset);
       for (const [role, description] of Object.entries(item?.roles ?? {})) {
         if (!(role in roles)) {
           roles[role] = description;
@@ -408,7 +428,7 @@ export const JobsPage = () => {
       }
     }
     return roles;
-  }, [selectedExternalDatasets, externalDatasets]);
+  }, [groupPairs, datasetOptions]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   // Ф9 §7: ошибки валидации по полям — считаются перед отправкой.
@@ -724,6 +744,12 @@ export const JobsPage = () => {
       }
       knobs['max_tokens'] = value;
     }
+    // §3: shuffle существует ради случайной подвыборки — без положительного
+    // лимита это перемешивание полного датасета, сервис ответил бы 422.
+    if (shuffle && sampleLimit.trim() === '') {
+      setSubmitError('shuffle: нужен лимит сэмплов — перемешивается подвыборка');
+      return;
+    }
     // #31: лимит сэмплов — пусто = весь датасет.
     if (sampleLimit.trim() !== '') {
       const value = Number(sampleLimit);
@@ -732,6 +758,10 @@ export const JobsPage = () => {
         return;
       }
       knobs['limit'] = value;
+      // §3: выборку и порядок задаёт seed; ключ идёт только вместе с лимитом.
+      if (shuffle) {
+        knobs['shuffle'] = true;
+      }
     }
     // longctx_stress Q1: параллельные запросы (уровень потоков стресс-теста).
     if (maxSamples.trim() !== '') {
@@ -808,15 +838,20 @@ export const JobsPage = () => {
       }
 
       const created: string[] = [];
-      // Внешние датасеты: 1 -> одна задача, 2+ -> составной прогон с общим
-      // group_id (task определяется сервисом по имени датасета; system_prompt
-      // у внешних вшит в inspect_evals и не передаётся).
+      // §1: 2+ пары (любого вида) -> один составной прогон с общим group_id.
+      // Внешняя пара уходит как `dataset` (task определяет сервис), локальная —
+      // как `dataset::task`; system_prompt у внешних вшит в inspect_evals.
       if (isGroupRun) {
         const groupKnobs = { ...knobs };
-        delete groupKnobs['system_prompt'];
+        // system_prompt у внешних вшит в inspect_evals — в группе с внешними
+        // парами ручку не шлём вовсе (payload один на все пары); в локальной
+        // группе она работает как у одиночной задачи.
+        if (selectedExternalDatasets.length > 0) {
+          delete groupKnobs['system_prompt'];
+        }
         const group = await createGroupJobs(
           {
-            datasets: selectedExternalDatasets,
+            datasets: groupPairs.map((pair) => pair.key),
             model,
             seed: seedValue,
             epochs: epochsValue,
@@ -826,6 +861,7 @@ export const JobsPage = () => {
             priority: priorityValue,
             timeLimitS,
             modelRoles: roles,
+            allowSelfJudge,
             name: runName.trim() || undefined,
           },
           token,
@@ -852,6 +888,7 @@ export const JobsPage = () => {
             priority: priorityValue,
             timeLimitS,
             modelRoles: roles,
+            allowSelfJudge,
             name: runName.trim() || undefined,
           },
           token,
@@ -876,6 +913,7 @@ export const JobsPage = () => {
             timeLimitS,
             // Роли — только у внешних датасетов (у служебных тасков их нет).
             modelRoles: {},
+            allowSelfJudge,
             name: runName.trim() || undefined,
           },
           token,
@@ -889,33 +927,39 @@ export const JobsPage = () => {
           );
         }
       }
-      // Локальные датасеты со своими тасками (math_tooluse и т.п.):
-      // каждый выбранный таск -> отдельная задача на своём датасете.
-      for (const { dataset, task } of selectedLocalTasks) {
-        const job = await createJob(
-          {
-            task,
-            dataset,
-            model,
-            seed: seedValue,
-            epochs: epochsValue,
-            scheduledAt: scheduledAt || undefined,
-            experiment: experimentName,
-            knobs,
-            priority: priorityValue,
-            timeLimitS,
-            modelRoles: {},
-            name: runName.trim() || undefined,
-          },
-          token,
-        );
-        created.push(job.jobId.slice(0, 8));
-        if (!isGroupRun && selectedExternalDatasets.length === 0) {
-          setSubmitNotice(
-            selectedLocalTasks.length === 1
-              ? `Job ${created[created.length - 1]} поставлен в очередь.`
-              : `Поставлено задач: ${created.length} (${created.join(', ')}).`,
+      // Локальные датасеты со своими тасками (math_tooluse и т.п.): вне группы
+      // каждый выбранный таск -> отдельная задача; внутри группы пары уже
+      // ушли одним запросом, второй раз их не ставим.
+      // Роли у локальных осей такие же, как у внешних датасетов (спека
+      // 2026-11-10 §1): одиночный локальный job получает собранные `roles`.
+      if (!isGroupRun) {
+        for (const { dataset, task } of selectedLocalTasks) {
+          const job = await createJob(
+            {
+              task,
+              dataset,
+              model,
+              seed: seedValue,
+              epochs: epochsValue,
+              scheduledAt: scheduledAt || undefined,
+              experiment: experimentName,
+              knobs,
+              priority: priorityValue,
+              timeLimitS,
+              modelRoles: roles,
+              allowSelfJudge,
+              name: runName.trim() || undefined,
+            },
+            token,
           );
+          created.push(job.jobId.slice(0, 8));
+          if (selectedExternalDatasets.length === 0) {
+            setSubmitNotice(
+              selectedLocalTasks.length === 1
+                ? `Job ${created[created.length - 1]} поставлен в очередь.`
+                : `Поставлено задач: ${created.length} (${created.join(', ')}).`,
+            );
+          }
         }
       }
       await refresh(false);
@@ -937,10 +981,12 @@ export const JobsPage = () => {
     selectedExternalDatasets,
     selectedServiceTasks,
     selectedLocalTasks,
+    groupPairs,
     isGroupRun,
     localDataset,
     availableRoles,
     modelRoles,
+    allowSelfJudge,
     scheduledAt,
     experiment,
     newExperiment,
@@ -948,6 +994,7 @@ export const JobsPage = () => {
     temperature,
     maxTokens,
     sampleLimit,
+    shuffle,
     maxSamples,
     reasoningEffort,
     sandbox,
@@ -1391,6 +1438,10 @@ export const JobsPage = () => {
           setMaxTokens={setMaxTokens}
           sampleLimit={sampleLimit}
           setSampleLimit={setSampleLimit}
+          shuffle={shuffle}
+          setShuffle={setShuffle}
+          allowSelfJudge={allowSelfJudge}
+          setAllowSelfJudge={setAllowSelfJudge}
           reasoningEffort={reasoningEffort}
           setReasoningEffort={setReasoningEffort}
           sandbox={sandbox}
