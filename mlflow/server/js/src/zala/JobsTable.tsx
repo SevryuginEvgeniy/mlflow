@@ -846,6 +846,14 @@ export const JobsTable = ({
                 <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>
                   {job.progressDone}/{job.progressTotal ?? '?'}
                 </span>
+                {job.attempts > 1 ? (
+                  <span
+                    data-component-id="zala.jobs.row.resumed"
+                    css={{ fontSize: t.fontSize.caption, color: t.color.muted }}
+                  >
+                    Возобновлён · сохранено {job.progressDone} · следующий №{job.progressDone + 1}
+                  </span>
+                ) : null}
               </>
             ) : null}
             {/* Ф9 V4: отложенная задача — бейдж «отложена» и одна строка
