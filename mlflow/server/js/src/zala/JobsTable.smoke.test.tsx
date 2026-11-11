@@ -250,6 +250,19 @@ describe('JobsTable', () => {
     expect(screen.getByText('повтор')).toBeTruthy();
   });
 
+  it('E10: running после восстановления — сохранённый прогресс и следующий сэмпл', () => {
+    renderTable({
+      jobs: [
+        job({ jobId: 'job-resumed', status: 'running', attempts: 2, progressDone: 30, progressTotal: 100 }),
+        job({ jobId: 'job-first-run', status: 'running', attempts: 1, progressDone: 3, progressTotal: 10 }),
+      ],
+      total: 2,
+    });
+    const resumed = byComponentId('zala.jobs.row.resumed');
+    expect(resumed.textContent).toBe('Возобновлён · сохранено 30 · следующий №31');
+    expect(document.querySelectorAll('[data-component-id="zala.jobs.row.resumed"]').length).toBe(1);
+  });
+
   it('T-S9: выделение — панель массовых действий', async () => {
     const props = renderTable({ jobs: [job()], total: 1, selection: ['job-0001-aaaa'] });
     expect(screen.getByText('Выбрано 1')).toBeTruthy();
