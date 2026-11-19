@@ -5,7 +5,6 @@ import hashlib
 import json
 import logging
 import math
-import os
 import random
 import threading
 import time
@@ -330,7 +329,6 @@ from mlflow.utils.validation import (
     _validate_trace_archival_location,
     _validate_trace_archival_retention_string,
     _validate_trace_tag,
-    invalid_value,
 )
 from mlflow.utils.workspace_context import get_request_workspace
 from mlflow.utils.workspace_utils import DEFAULT_WORKSPACE_NAME
