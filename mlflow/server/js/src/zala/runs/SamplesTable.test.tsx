@@ -4,6 +4,7 @@
  * Компонент чистый: данные приходят пропсом, сеть не нужна (GOTCHAS п.105).
  */
 import { jest, describe, it, expect } from '@jest/globals';
+import type { ComponentProps } from 'react';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithIntl } from '@mlflow/mlflow/src/common/utils/TestUtils.react18';
@@ -135,5 +136,53 @@ describe('E32: таблица сэмплов', () => {
   it('E32: без onJudge кнопки нет', () => {
     renderTable([sample()]);
     expect(screen.queryByText('Оценить прогон')).toBeNull();
+  });
+});
+
+describe('D7-F: обрезка страницы видна и долистывается', () => {
+  const many = (count: number, from = 0): RunSampleData[] =>
+    Array.from({ length: count }, (_, index) =>
+      sample({ sampleId: `sample-${String(from + index).padStart(4, '0')}` }),
+    );
+
+  const renderPaged = (props: ComponentProps<typeof SamplesTable>) =>
+    renderWithIntl(
+      <DesignSystemProvider>
+        <SamplesTable {...props} />
+      </DesignSystemProvider>,
+    );
+
+  it('D7-F: 50 из 295 — счётчик «показано N из M» и кнопка «Показать ещё»', async () => {
+    const onLoadMore = jest.fn();
+    renderPaged({ samples: many(50), total: 295, hasMore: true, onLoadMore });
+    expect(screen.getByText('показано 50 из 295')).toBeTruthy();
+    await userEvent.click(screen.getByText('Показать ещё'));
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+  });
+
+  it('D7-F: M ≤ N — ни счётчика, ни кнопки, строки прежние', () => {
+    renderPaged({ samples: many(3), total: 3, hasMore: false, onLoadMore: jest.fn() });
+    expect(rows()).toHaveLength(3);
+    expect(screen.queryByText(/показано/)).toBeNull();
+    expect(screen.queryByText('Показать ещё')).toBeNull();
+  });
+
+  it('D7-F: без total компонент ведёт себя как раньше', () => {
+    renderPaged({ samples: many(3) });
+    expect(rows()).toHaveLength(3);
+    expect(screen.queryByText(/показано/)).toBeNull();
+    expect(screen.queryByText('Показать ещё')).toBeNull();
+  });
+
+  it('D7-F: оборванный лог (has_more=false, total больше) — счётчик есть, кнопки нет', () => {
+    renderPaged({ samples: many(120), total: 295, hasMore: false, onLoadMore: jest.fn() });
+    expect(screen.getByText('показано 120 из 295')).toBeTruthy();
+    expect(screen.queryByText('Показать ещё')).toBeNull();
+  });
+
+  it('D7-F: пока страница грузится, кнопка недоступна', () => {
+    renderPaged({ samples: many(50), total: 295, hasMore: true, onLoadMore: jest.fn(), loadingMore: true });
+    const button = screen.getByText('Загрузка…').closest('button') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
   });
 });

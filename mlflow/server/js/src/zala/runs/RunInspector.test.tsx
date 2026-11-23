@@ -12,7 +12,7 @@ import { renderWithIntl } from '@mlflow/mlflow/src/common/utils/TestUtils.react1
 import { DesignSystemProvider } from '@databricks/design-system';
 
 import type { ZalaGroup } from '../jobsApi';
-import type { RunSampleData, RunSamplesData } from './runsApi';
+import type { RunSampleData, RunSamplesData, RunSamplesPage } from './runsApi';
 import type { RunMetric, RunRow } from './RunInspector';
 import {
   MIN_N,
@@ -86,13 +86,18 @@ const sample = (index: number): RunSampleData => ({
   reasoningChars: null,
 });
 
-/** Ответ сервиса сэмплов: по умолчанию пусто и без `pending`. */
-const samplesData = (overrides: Partial<RunSamplesData> = {}): RunSamplesData => ({
-  samples: [],
-  pending: false,
-  runStatus: null,
-  ...overrides,
-});
+/** Ответ сервиса сэмплов: по умолчанию пусто, без `pending`, страница = весь лог. */
+const samplesData = (overrides: Partial<RunSamplesData> = {}): RunSamplesData => {
+  const samples = overrides.samples ?? [];
+  return {
+    samples,
+    pending: false,
+    runStatus: null,
+    total: samples.length,
+    hasMore: false,
+    ...overrides,
+  };
+};
 
 const group = (): ZalaGroup => ({
   groupId: 'group-0001-aaaa',
@@ -585,5 +590,48 @@ describe('Вариант A: сворачиваемые секции', () => {
     expect(inspectToggle).toBeTruthy();
     await userEvent.click(inspectToggle as HTMLElement);
     await waitFor(() => expect(metricRowTexts().some((text) => text.includes('inspect.accuracy'))).toBe(true));
+  });
+});
+
+describe('D7-F: вкладка «Сэмплы» не прячет хвост', () => {
+  const page = (from: number, count: number): RunSampleData[] =>
+    Array.from({ length: count }, (_, index) => sample(from + index));
+
+  const openSamplesTab = async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'Сэмплы' }));
+  };
+
+  it('D7-F: «показано 50 из 295», «Показать ещё» догружает offset=50', async () => {
+    const loadSamples = jest.fn(async (_runId: string, request?: RunSamplesPage) => {
+      const offset = request?.offset ?? 0;
+      return offset === 0
+        ? samplesData({ samples: page(0, 50), total: 295, hasMore: true })
+        : samplesData({ samples: page(50, 50), total: 295, hasMore: false });
+    });
+    renderInspector({ loadSamples });
+
+    await openSamplesTab();
+    expect(await screen.findByText('показано 50 из 295')).toBeTruthy();
+
+    await userEvent.click(screen.getByText('Показать ещё'));
+    await waitFor(() => expect(screen.getByText('показано 100 из 295')).toBeTruthy());
+    expect(loadSamples).toHaveBeenLastCalledWith('run-0001-aaaa', { limit: 50, offset: 50 });
+    expect(screen.queryByText('Показать ещё')).toBeNull();
+  });
+
+  it('D7-F: M ≤ N — ни счётчика, ни кнопки, все строки на месте', async () => {
+    renderInspector({ loadSamples: async () => samplesData({ samples: page(0, 3), total: 3 }) });
+
+    await openSamplesTab();
+    await waitFor(() => expect(document.querySelectorAll('[data-component-id="zala.samples.row"]').length).toBe(3));
+    expect(screen.queryByText(/показано/)).toBeNull();
+    expect(screen.queryByText('Показать ещё')).toBeNull();
+  });
+
+  it('D7-F: «Обзор» считает «10 из 295», а не «10 из 50»', async () => {
+    renderInspector({
+      loadSamples: async () => samplesData({ samples: page(0, 50), total: 295, hasMore: true }),
+    });
+    expect(await screen.findByText('10 из 295')).toBeTruthy();
   });
 });

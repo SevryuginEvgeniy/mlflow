@@ -13,8 +13,10 @@ import {
   ANY_VALUE,
   DEFAULT_FILTERS,
   EXPERIMENT_ALL,
+  SAMPLES_PAGE_SIZE,
   applyFilters,
   buildRunsQuery,
+  fetchRunSamples,
   fetchRuns,
   filtersFromParams,
   filtersToParams,
@@ -277,5 +279,72 @@ describe('fetchRuns: ошибки сервиса', () => {
 
     await expect(fetchRuns({})).rejects.toBeInstanceOf(ZalaApiError);
     await expect(fetchRuns({})).rejects.toMatchObject({ status: 0 });
+  });
+});
+
+describe('fetchRunSamples: страница сэмплов (D7-36, D7-F)', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  /** Подменяет fetch ответом сервиса и отдаёт мок для проверки URL. */
+  const mockSamples = (payload: unknown) => {
+    const fetchMock = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => payload,
+      text: async () => '',
+    }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+    return fetchMock;
+  };
+
+  it('D7-F: limit/offset уходят в query, total и has_more разбираются', async () => {
+    const fetchMock = mockSamples({
+      run_id: 'run-1',
+      samples: [{ sample_id: 's1', input: 'вопрос', output: 'ответ' }],
+      total: 295,
+      has_more: true,
+    });
+
+    const page = await fetchRunSamples('run-1', { limit: SAMPLES_PAGE_SIZE, offset: 50 });
+
+    const url = String((fetchMock.mock.calls[0] as unknown[])[0]);
+    expect(url).toContain('/runs/run-1/samples?');
+    expect(url).toContain('limit=50');
+    expect(url).toContain('offset=50');
+    expect(page.samples).toHaveLength(1);
+    expect(page.total).toBe(295);
+    expect(page.hasMore).toBe(true);
+  });
+
+  it('D7-F: первая страница — offset=0 в query не пишется', async () => {
+    const fetchMock = mockSamples({ samples: [], total: 0, has_more: false });
+
+    await fetchRunSamples('run-1', { limit: SAMPLES_PAGE_SIZE, offset: 0 });
+
+    const url = String((fetchMock.mock.calls[0] as unknown[])[0]);
+    expect(url).toContain('limit=50');
+    expect(url).not.toContain('offset=');
+  });
+
+  it('D7-F: сервис без total/has_more — страница и есть весь лог', async () => {
+    mockSamples({ samples: [{ sample_id: 's1' }, { sample_id: 's2' }] });
+
+    const page = await fetchRunSamples('run-1');
+
+    expect(page.total).toBe(2);
+    expect(page.hasMore).toBe(false);
+  });
+
+  it('D7-F: total меньше страницы (битый лог) — total не занижается', async () => {
+    mockSamples({ samples: [{ sample_id: 's1' }, { sample_id: 's2' }], total: 1 });
+
+    const page = await fetchRunSamples('run-1', { limit: 50, offset: 0 });
+
+    expect(page.total).toBe(2);
   });
 });

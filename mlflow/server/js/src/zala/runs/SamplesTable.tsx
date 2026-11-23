@@ -11,6 +11,10 @@
  *
  * Компонент чистый: данные приходят пропсом, `onJudge` открывает модалку
  * судьи (её рисует вызывающая сторона).
+ *
+ * D7-F: сэмплов у прогона может быть больше страницы (D7-36). Тогда компонент
+ * показывает «показано N из M» и кнопку «Показать ещё» — обрезка видна, а не
+ * молчит. При M ≤ N разметка прежняя: ни счётчика, ни кнопки.
  */
 import { Fragment, useState } from 'react';
 import {
@@ -122,6 +126,14 @@ export const judgeVerdictText = (sample: RunSampleData): string =>
 export interface SamplesTableProps {
   samples: RunSampleData[];
   onJudge?: () => void;
+  /** Сколько сэмплов у прогона всего (D7-36); не задано — считаем по странице. */
+  total?: number;
+  /** За показанными есть ещё сэмплы (D7-36); не задано — по `total`. */
+  hasMore?: boolean;
+  /** Догрузить следующую страницу; без него долистывания нет. */
+  onLoadMore?: () => void;
+  /** Страница уже грузится — кнопка не шлёт второй запрос. */
+  loadingMore?: boolean;
 }
 
 /** Раскрытая строка: оба вердикта, эталон и ответ модели. */
@@ -189,11 +201,17 @@ const SampleDetails = ({ sample }: { sample: RunSampleData }) => {
 };
 
 /** Таблица вердиктов сэмплов. */
-export const SamplesTable = ({ samples, onJudge }: SamplesTableProps) => {
+export const SamplesTable = ({ samples, onJudge, total, hasMore, onLoadMore, loadingMore }: SamplesTableProps) => {
   const { theme } = useDesignSystemTheme();
   const [expanded, setExpanded] = useState<string | null>(null);
 
   const toggle = (sampleId: string) => setExpanded((current) => (current === sampleId ? null : sampleId));
+
+  // D7-F: счётчик и кнопка — только когда данных больше, чем показано.
+  const shown = samples.length;
+  const totalCount = typeof total === 'number' && Number.isFinite(total) ? Math.max(total, shown) : shown;
+  const truncated = totalCount > shown;
+  const canLoadMore = onLoadMore !== undefined && (hasMore ?? truncated);
 
   return (
     <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.sm }}>
@@ -202,6 +220,13 @@ export const SamplesTable = ({ samples, onJudge }: SamplesTableProps) => {
           <Button componentId="zala.samples.judge_button" onClick={onJudge}>
             Оценить прогон
           </Button>
+        </div>
+      )}
+      {truncated && (
+        <div data-component-id="zala.samples.counter">
+          <Typography.Text size="sm" color="secondary">
+            показано {shown} из {totalCount}
+          </Typography.Text>
         </div>
       )}
       <Table
@@ -290,6 +315,13 @@ export const SamplesTable = ({ samples, onJudge }: SamplesTableProps) => {
           );
         })}
       </Table>
+      {truncated && canLoadMore && (
+        <div>
+          <Button componentId="zala.samples.load_more" onClick={onLoadMore} disabled={loadingMore === true}>
+            {loadingMore ? 'Загрузка…' : 'Показать ещё'}
+          </Button>
+        </div>
+      )}
       {samples.length === 0 && (
         <Typography.Text size="sm" color="secondary">
           Сэмплов пока нет

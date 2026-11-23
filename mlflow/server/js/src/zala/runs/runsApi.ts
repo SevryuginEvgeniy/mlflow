@@ -35,6 +35,15 @@ export type RunsDays = '1' | '7' | '30' | 'all';
 /** Размер страницы по умолчанию (§3.2). */
 export const DEFAULT_LIMIT: RunsLimit = 100;
 
+/**
+ * Размер страницы сэмплов: дефолт сервиса (D7-36, `DEFAULT_SAMPLE_PAGE_LIMIT`).
+ *
+ * Клиент передаёт его явно. Без `limit` сервис отдаёт те же 50, но клиент не
+ * знает, сколько он запросил, и не может отличить «все сэмплы» от «первой
+ * страницы» — вкладка «Сэмплы» молча показывала 50 из 295 (D7-F).
+ */
+export const SAMPLES_PAGE_SIZE = 50;
+
 /** N-X штамп прогона: 5 полей `zala.nx.*` + штамп судьи (§3.2). */
 export interface NXStamp {
   dataset: string | null;
@@ -415,13 +424,25 @@ export interface RunSampleData extends ZalaRunSample {
   reasoningChars: number | null;
 }
 
-/** Ответ `GET /runs/{id}/samples`: сэмплы и признак «лог ещё не залит». */
+/** Параметры страницы `GET /runs/{id}/samples` (D7-36). */
+export interface RunSamplesPage {
+  /** Размер страницы; не задан — дефолт сервиса (`SAMPLES_PAGE_SIZE`). */
+  limit?: number;
+  /** С какого сэмпла начинать; 0 — первая страница. */
+  offset?: number;
+}
+
+/** Ответ `GET /runs/{id}/samples`: страница сэмплов и признак «лог ещё не залит». */
 export interface RunSamplesData {
   samples: RunSampleData[];
   /** Ф11 §2.1: `.eval` ещё не залит (ран идёт) — сэмплов пока нет. */
   pending: boolean;
   /** Статус рана в MLflow, если сервис его назвал. */
   runStatus: string | null;
+  /** Сколько сэмплов объявлено в логе (D7-36); сервис не назвал — длина страницы. */
+  total: number;
+  /** За показанными остались ещё сэмплы (D7-36). */
+  hasMore: boolean;
 }
 
 /** Время из ISO-строки сервиса в мс; пустое/битое — `null`. */
@@ -471,13 +492,30 @@ export const parseRunSample = (value: unknown): RunSampleData => {
 };
 
 /**
- * `GET /runs/{run_id}/samples` (Ф11 §2.1) — сэмплы вместе с `pending`.
+ * `GET /runs/{run_id}/samples` (Ф11 §2.1) — страница сэмплов вместе с `pending`.
+ *
+ * D7-36: сервис отдаёт страницу (`limit` по умолчанию 50, `offset` — с какого
+ * сэмпла), `total` и `has_more`. Клиент передаёт `limit` явно
+ * (`SAMPLES_PAGE_SIZE`): иначе «страница» и «весь лог» неразличимы, и вкладка
+ * «Сэмплы» молча показывала 50 из 295 (D7-F).
  *
  * Битый сэмпл пропускается, а не роняет вкладку: одна испорченная запись не
  * должна превращать экран в белый.
  */
-export const fetchRunSamples = async (runId: string, signal?: AbortSignal): Promise<RunSamplesData> => {
-  const payload = await request<unknown>(`/runs/${encodeURIComponent(runId)}/samples`, signal);
+export const fetchRunSamples = async (
+  runId: string,
+  page: RunSamplesPage = {},
+  signal?: AbortSignal,
+): Promise<RunSamplesData> => {
+  const params = new URLSearchParams();
+  if (page.limit !== undefined) {
+    params.set('limit', String(page.limit));
+  }
+  if (page.offset !== undefined && page.offset > 0) {
+    params.set('offset', String(page.offset));
+  }
+  const qs = params.toString();
+  const payload = await request<unknown>(`/runs/${encodeURIComponent(runId)}/samples${qs ? `?${qs}` : ''}`, signal);
   const raw = asRecord(payload);
   if (!raw) {
     throw new ZalaApiError('RunSamplesOut: ожидался объект', 200);
@@ -492,9 +530,13 @@ export const fetchRunSamples = async (runId: string, signal?: AbortSignal): Prom
       }
     });
   }
+  const total = asFiniteNumber(raw['total']);
   return {
     samples,
     pending: raw['pending'] === true,
     runStatus: asNullableString(raw['run_status']),
+    // Сервис до D7-36 не отдавал `total`: тогда страница и есть весь лог.
+    total: total === null ? samples.length : Math.max(total, samples.length),
+    hasMore: raw['has_more'] === true,
   };
 };

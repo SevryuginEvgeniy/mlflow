@@ -3,7 +3,8 @@
  *
  * Правый пояс страницы `/#/zala`: шапка с переименованием, вердикт-полоса,
  * вкладки (Обзор · Метрики · Сэмплы · Судья), секции по ФАКТИЧЕСКИМ метрикам
- * прогона и 20 последних сэмплов с вердиктом.
+ * прогона и 10 последних сэмплов с вердиктом. Вкладка «Сэмплы» показывает
+ * страницу сэмплов и долистывает её (D7-36, D7-F).
  *
  * Типа прогона нет (§3.1): секция рисуется, только если у прогона есть хоть
  * одна её метрика; пустые секции не рисуются вовсе, незнакомая метрика
@@ -24,7 +25,7 @@
  * Токены — только `useDesignSystemTheme()` (GOTCHAS п.199), `componentId` —
  * литералами (п.201/202), числа терпят `string | null | undefined` (п.107).
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -41,8 +42,8 @@ import { getAjaxUrl } from '../../common/utils/FetchUtils';
 import { fetchMetricsJson } from '../api';
 import { getGroup, renameRun } from '../jobsApi';
 import type { ZalaGroup } from '../jobsApi';
-import { fetchRunSamples } from './runsApi';
-import type { RunRowData, RunSampleData, RunSamplesData } from './runsApi';
+import { SAMPLES_PAGE_SIZE, fetchRunSamples } from './runsApi';
+import type { RunRowData, RunSampleData, RunSamplesData, RunSamplesPage } from './runsApi';
 import { toCompareRun } from './compare';
 import { JudgeModal } from './JudgeModal';
 import { SamplesTable } from './SamplesTable';
@@ -551,7 +552,8 @@ const loadMetricsFromArtifact = async (runId: string): Promise<RunMetric[]> => {
  * Возвращает не только сэмплы, но и `pending`: у идущего прогона `.eval` ещё
  * не залит, и это не ошибка.
  */
-const loadSamplesFromService = (runId: string): Promise<RunSamplesData> => fetchRunSamples(runId);
+const loadSamplesFromService = (runId: string, page?: RunSamplesPage): Promise<RunSamplesData> =>
+  fetchRunSamples(runId, page);
 
 /** Загрузчик группы по умолчанию: `GET /groups/{group_id}`. */
 const loadGroupFromService = (groupId: string): Promise<ZalaGroup> => getGroup(groupId);
@@ -628,7 +630,8 @@ export interface RunInspectorProps {
   onRenamed?: (runId: string, runName: string) => void;
   /** Инжекция загрузчиков (тесты); по умолчанию — artifact/сервис. */
   loadMetrics?: (runId: string) => Promise<RunMetric[]>;
-  loadSamples?: (runId: string) => Promise<RunSamplesData>;
+  /** D7-F: загрузчик страницы сэмплов; `page` — `limit`/`offset` (D7-36). */
+  loadSamples?: (runId: string, page?: RunSamplesPage) => Promise<RunSamplesData>;
   loadGroup?: (groupId: string) => Promise<ZalaGroup>;
 }
 
@@ -962,6 +965,14 @@ export const RunInspector = ({
   const [samplesError, setSamplesError] = useState<string | null>(null);
   /** Ф11 §4.1: сэмплов ещё нет — прогон идёт или сервис ответил `pending`. */
   const [samplesPending, setSamplesPending] = useState<boolean>(false);
+  /** D7-36: сколько сэмплов у прогона всего — для «показано N из M». */
+  const [samplesTotal, setSamplesTotal] = useState<number>(0);
+  /** D7-36: за показанной страницей есть ещё сэмплы. */
+  const [samplesHasMore, setSamplesHasMore] = useState<boolean>(false);
+  /** D7-F: страница догружается — кнопка не шлёт второй запрос. */
+  const [samplesLoadingMore, setSamplesLoadingMore] = useState<boolean>(false);
+  /** D7-F: номер запроса сэмплов; ответ прежнего прогона не применяем. */
+  const samplesRequest = useRef<number>(0);
   const [displayName, setDisplayName] = useState<string>(run.run_name);
   const [renameEditing, setRenameEditing] = useState<boolean>(false);
   const [renameValue, setRenameValue] = useState<string>('');
@@ -1002,8 +1013,11 @@ export const RunInspector = ({
 
   useEffect(() => {
     let cancelled = false;
+    const request = ++samplesRequest.current;
     setSamplesError(null);
     setSamples([]);
+    setSamplesTotal(0);
+    setSamplesHasMore(false);
     // Ф11 §4.1: у идущего прогона `.eval` заливается в конце — сервис не
     // дёргаем вовсе, иначе получаем ложную ошибку «сэмплов нет».
     if (run.status === 'RUNNING') {
@@ -1013,16 +1027,20 @@ export const RunInspector = ({
       };
     }
     setSamplesPending(false);
-    loadSamples(run.run_id)
+    // D7-F: первая страница запрашивается явно. Без `limit` сервис отдаёт
+    // свои 50, и клиент не отличает страницу от всего лога (D7-36).
+    loadSamples(run.run_id, { limit: SAMPLES_PAGE_SIZE, offset: 0 })
       .then((result) => {
-        if (!cancelled) {
+        if (!cancelled && samplesRequest.current === request) {
           setSamples(result.samples);
+          setSamplesTotal(result.total);
+          setSamplesHasMore(result.hasMore);
           // §4.1: `pending=true` — то же сообщение, что и для RUNNING.
           setSamplesPending(result.pending);
         }
       })
       .catch((e: unknown) => {
-        if (!cancelled) {
+        if (!cancelled && samplesRequest.current === request) {
           setSamplesError(e instanceof Error ? e.message : String(e));
         }
       });
@@ -1030,6 +1048,40 @@ export const RunInspector = ({
       cancelled = true;
     };
   }, [run.run_id, run.status, loadSamples]);
+
+  /**
+   * D7-F: следующая страница сэмплов — `offset` по числу уже показанных.
+   *
+   * Ответ применяется, только если прогон не сменился за время запроса:
+   * иначе страница прежнего рана дописалась бы в новый.
+   */
+  const loadMoreSamples = useCallback(() => {
+    if (samplesLoadingMore) {
+      return;
+    }
+    const request = samplesRequest.current;
+    setSamplesLoadingMore(true);
+    setSamplesError(null);
+    loadSamples(run.run_id, { limit: SAMPLES_PAGE_SIZE, offset: samples.length })
+      .then((result) => {
+        if (samplesRequest.current !== request) {
+          return;
+        }
+        setSamples((current) => [...current, ...result.samples]);
+        setSamplesTotal(result.total);
+        setSamplesHasMore(result.hasMore);
+      })
+      .catch((e: unknown) => {
+        if (samplesRequest.current === request) {
+          setSamplesError(e instanceof Error ? e.message : String(e));
+        }
+      })
+      .finally(() => {
+        if (samplesRequest.current === request) {
+          setSamplesLoadingMore(false);
+        }
+      });
+  }, [loadSamples, run.run_id, samples.length, samplesLoadingMore]);
 
   const startRename = useCallback((currentName: string) => {
     setRenameValue(currentName);
@@ -1167,7 +1219,7 @@ export const RunInspector = ({
         </Typography.Title>
         {!samplesPending && (
           <Typography.Text size="sm" color="secondary">
-            {items.length} из {samples.length}
+            {items.length} из {samplesTotal}
           </Typography.Text>
         )}
         {withOpenAll && (
@@ -1474,7 +1526,7 @@ export const RunInspector = ({
         </Button>
       )}
 
-      {/* 5. Сэмплы: 10 последних на «Обзоре», все — на вкладке «Сэмплы». */}
+      {/* 5. Сэмплы: 10 последних на «Обзоре», страница с долистыванием — на «Сэмплах». */}
       {tab === 'overview' && renderSamples(previewSamples, true)}
       {tab === 'samples' && samplesPending && (
         <div data-component-id="zala.run.inspector.samples.pending">
@@ -1483,7 +1535,16 @@ export const RunInspector = ({
           </Typography.Text>
         </div>
       )}
-      {tab === 'samples' && !samplesPending && <SamplesTable samples={samples} onJudge={() => setJudgeOpen(true)} />}
+      {tab === 'samples' && !samplesPending && (
+        <SamplesTable
+          samples={samples}
+          total={samplesTotal}
+          hasMore={samplesHasMore}
+          onLoadMore={loadMoreSamples}
+          loadingMore={samplesLoadingMore}
+          onJudge={() => setJudgeOpen(true)}
+        />
+      )}
       {!metricsLoading && tab === 'overview' && sections.length > 0 && (
         <Button
           componentId="zala.run.inspector.metrics.open_all"
