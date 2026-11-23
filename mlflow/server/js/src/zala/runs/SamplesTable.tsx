@@ -14,7 +14,9 @@
  *
  * D7-F: сэмплов у прогона может быть больше страницы (D7-36). Тогда компонент
  * показывает «показано N из M» и кнопку «Показать ещё» — обрезка видна, а не
- * молчит. При M ≤ N разметка прежняя: ни счётчика, ни кнопки.
+ * молчит. При M ≤ N разметка прежняя: ни счётчика, ни кнопки. Оборванный лог
+ * (`has_more=false`, а объявлено больше) помечается отдельно: иначе «показано
+ * 120 из 295» без кнопки — тупик.
  */
 import { Fragment, useState } from 'react';
 import {
@@ -208,10 +210,17 @@ export const SamplesTable = ({ samples, onJudge, total, hasMore, onLoadMore, loa
   const toggle = (sampleId: string) => setExpanded((current) => (current === sampleId ? null : sampleId));
 
   // D7-F: счётчик и кнопка — только когда данных больше, чем показано.
+  // `total` — из заголовка лога (D7-36) и меньше показанного быть не может:
+  // иначе счётчик врал бы вниз. `has_more` — отдельный сигнал сервиса, он
+  // главнее `total`: не даёт счётчику исчезнуть, когда объявлено меньше, чем
+  // уже прочитано.
   const shown = samples.length;
-  const totalCount = typeof total === 'number' && Number.isFinite(total) ? Math.max(total, shown) : shown;
-  const truncated = totalCount > shown;
-  const canLoadMore = onLoadMore !== undefined && (hasMore ?? truncated);
+  const knownTotal = typeof total === 'number' && Number.isFinite(total) ? total : shown;
+  const totalCount = Math.max(knownTotal, shown);
+  const truncated = totalCount > shown || hasMore === true;
+  const canLoadMore = onLoadMore !== undefined && hasMore === true;
+  /** Лог оборван: заголовок объявил больше, чем в нём читается (D7-36). */
+  const torn = hasMore === false && totalCount > shown;
 
   return (
     <div css={{ display: 'flex', flexDirection: 'column', gap: theme.spacing.sm }}>
@@ -225,7 +234,14 @@ export const SamplesTable = ({ samples, onJudge, total, hasMore, onLoadMore, loa
       {truncated && (
         <div data-component-id="zala.samples.counter">
           <Typography.Text size="sm" color="secondary">
-            показано {shown} из {totalCount}
+            {totalCount > shown ? `показано ${shown} из ${totalCount}` : `показано ${shown}, есть ещё`}
+          </Typography.Text>
+        </div>
+      )}
+      {torn && (
+        <div data-component-id="zala.samples.torn">
+          <Typography.Text size="sm" color="secondary">
+            лог оборван: объявлено {totalCount}, прочитано {shown}
           </Typography.Text>
         </div>
       )}

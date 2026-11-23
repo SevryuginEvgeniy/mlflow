@@ -3,8 +3,8 @@
  *
  * Правый пояс страницы `/#/zala`: шапка с переименованием, вердикт-полоса,
  * вкладки (Обзор · Метрики · Сэмплы · Судья), секции по ФАКТИЧЕСКИМ метрикам
- * прогона и 10 последних сэмплов с вердиктом. Вкладка «Сэмплы» показывает
- * страницу сэмплов и долистывает её (D7-36, D7-F).
+ * прогона и 10 последних сэмплов ЗАГРУЖЕННОЙ страницы (не всего прогона).
+ * Вкладка «Сэмплы» показывает страницу сэмплов и долистывает её (D7-36, D7-F).
  *
  * Типа прогона нет (§3.1): секция рисуется, только если у прогона есть хоть
  * одна её метрика; пустые секции не рисуются вовсе, незнакомая метрика
@@ -1018,6 +1018,9 @@ export const RunInspector = ({
     setSamples([]);
     setSamplesTotal(0);
     setSamplesHasMore(false);
+    // D7-F: догрузка прежнего рана не должна оставить кнопку в «Загрузка…»
+    // навсегда — её `finally` отбрасывается по `samplesRequest`.
+    setSamplesLoadingMore(false);
     // Ф11 §4.1: у идущего прогона `.eval` заливается в конце — сервис не
     // дёргаем вовсе, иначе получаем ложную ошибку «сэмплов нет».
     if (run.status === 'RUNNING') {
@@ -1526,12 +1529,19 @@ export const RunInspector = ({
         </Button>
       )}
 
-      {/* 5. Сэмплы: 10 последних на «Обзоре», страница с долистыванием — на «Сэмплах». */}
+      {/* 5. Сэмплы: 10 последних из загруженной страницы на «Обзоре», страница с долистыванием — на «Сэмплах». */}
       {tab === 'overview' && renderSamples(previewSamples, true)}
       {tab === 'samples' && samplesPending && (
         <div data-component-id="zala.run.inspector.samples.pending">
           <Typography.Text size="sm" color="secondary">
             {SAMPLES_PENDING_TEXT}
+          </Typography.Text>
+        </div>
+      )}
+      {tab === 'samples' && !samplesPending && samplesError && (
+        <div data-component-id="zala.run.inspector.samples.error">
+          <Typography.Text size="sm" color="secondary">
+            {samples.length > 0 ? `Не удалось догрузить сэмплы: ${samplesError}` : `Сэмплы недоступны: ${samplesError}`}
           </Typography.Text>
         </div>
       )}

@@ -536,7 +536,8 @@ export const fetchRunSamples = async (
     pending: raw['pending'] === true,
     runStatus: asNullableString(raw['run_status']),
     // Сервис до D7-36 не отдавал `total`: тогда страница и есть весь лог.
-    total: total === null ? samples.length : Math.max(total, samples.length),
+    // Верхнюю границу здесь не навязываем: сколько прочитано, знает клиент.
+    total: total === null ? samples.length : total,
     hasMore: raw['has_more'] === true,
   };
 };

@@ -340,11 +340,12 @@ describe('fetchRunSamples: страница сэмплов (D7-36, D7-F)', () =>
     expect(page.hasMore).toBe(false);
   });
 
-  it('D7-F: total меньше страницы (битый лог) — total не занижается', async () => {
+  it('D7-F: total отдаётся как есть — границу навязывает компонент', async () => {
     mockSamples({ samples: [{ sample_id: 's1' }, { sample_id: 's2' }], total: 1 });
 
     const page = await fetchRunSamples('run-1', { limit: 50, offset: 0 });
 
-    expect(page.total).toBe(2);
+    expect(page.total).toBe(1);
+    expect(page.samples).toHaveLength(2);
   });
 });

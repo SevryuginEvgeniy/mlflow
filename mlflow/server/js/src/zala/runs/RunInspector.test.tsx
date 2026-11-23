@@ -119,12 +119,19 @@ const renderInspector = (overrides: Partial<ComponentProps<typeof RunInspector>>
     loadGroup: async () => group(),
     ...overrides,
   };
-  renderWithIntl(
+  const view = renderWithIntl(
     <DesignSystemProvider>
       <RunInspector {...props} />
     </DesignSystemProvider>,
   );
-  return props;
+  /** Смена пропсов без перемонтирования — как в RunsPage (у инспектора нет key). */
+  const rerender = (next: Partial<ComponentProps<typeof RunInspector>>) =>
+    view.rerender(
+      <DesignSystemProvider>
+        <RunInspector {...props} {...next} />
+      </DesignSystemProvider>,
+    );
+  return { props, rerender };
 };
 
 const sectionTitles = (): string[] =>
@@ -633,5 +640,44 @@ describe('D7-F: вкладка «Сэмплы» не прячет хвост', (
       loadSamples: async () => samplesData({ samples: page(0, 50), total: 295, hasMore: true }),
     });
     expect(await screen.findByText('10 из 295')).toBeTruthy();
+  });
+
+  it('D7-F: смена рана во время догрузки не оставляет кнопку в «Загрузка…»', async () => {
+    let release: (value: RunSamplesData) => void = () => {};
+    const pending = new Promise<RunSamplesData>((resolve) => {
+      release = resolve;
+    });
+    const loadSamples = jest.fn(async (_runId: string, request?: RunSamplesPage) =>
+      (request?.offset ?? 0) === 0 ? samplesData({ samples: page(0, 50), total: 295, hasMore: true }) : pending,
+    );
+    const { rerender } = renderInspector({ loadSamples });
+
+    await openSamplesTab();
+    await userEvent.click(await screen.findByText('Показать ещё'));
+    await waitFor(() => expect(screen.getByText('Загрузка…')).toBeTruthy());
+
+    // У инспектора нет key (RunsPage.tsx:954): инстанс тот же, состояние живёт.
+    rerender({ run: run({ run_id: 'run-0002-bbbb' }) });
+    await waitFor(() => expect(screen.queryByText('Загрузка…')).toBeNull());
+    expect(screen.getByText('Показать ещё')).toBeTruthy();
+
+    release(samplesData({ samples: page(50, 50), total: 295, hasMore: false }));
+  });
+
+  it('D7-F: ошибка догрузки видна на вкладке «Сэмплы», а не только на «Обзоре»', async () => {
+    const loadSamples = jest.fn(async (_runId: string, request?: RunSamplesPage) => {
+      if ((request?.offset ?? 0) === 0) {
+        return samplesData({ samples: page(0, 50), total: 295, hasMore: true });
+      }
+      throw new Error('сервис недоступен');
+    });
+    renderInspector({ loadSamples });
+
+    await openSamplesTab();
+    await userEvent.click(await screen.findByText('Показать ещё'));
+
+    expect(await screen.findByText('Не удалось догрузить сэмплы: сервис недоступен')).toBeTruthy();
+    // Кнопка вернулась — но клик больше не «молчит».
+    expect(screen.getByText('Показать ещё')).toBeTruthy();
   });
 });

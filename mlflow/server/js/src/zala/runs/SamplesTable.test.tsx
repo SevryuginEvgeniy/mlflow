@@ -174,10 +174,17 @@ describe('D7-F: обрезка страницы видна и долистыва
     expect(screen.queryByText('Показать ещё')).toBeNull();
   });
 
-  it('D7-F: оборванный лог (has_more=false, total больше) — счётчик есть, кнопки нет', () => {
+  it('D7-F: оборванный лог (has_more=false, total больше) — счётчик и пометка, кнопки нет', () => {
     renderPaged({ samples: many(120), total: 295, hasMore: false, onLoadMore: jest.fn() });
     expect(screen.getByText('показано 120 из 295')).toBeTruthy();
+    expect(screen.getByText('лог оборван: объявлено 295, прочитано 120')).toBeTruthy();
     expect(screen.queryByText('Показать ещё')).toBeNull();
+  });
+
+  it('D7-F: total меньше показанного, но has_more=true — счётчик не исчезает', () => {
+    renderPaged({ samples: many(2), total: 1, hasMore: true, onLoadMore: jest.fn() });
+    expect(screen.getByText('показано 2, есть ещё')).toBeTruthy();
+    expect(screen.getByText('Показать ещё')).toBeTruthy();
   });
 
   it('D7-F: пока страница грузится, кнопка недоступна', () => {
