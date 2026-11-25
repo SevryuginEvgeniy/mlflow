@@ -31,7 +31,7 @@ import {
 } from '@databricks/design-system';
 
 import { listDatasets, type ZalaDatasetSummary } from '../datasetsApi';
-import { ZalaApiError, getApiBase, listJobs, listModels } from '../jobsApi';
+import { ZalaApiError, formatValidationDetail, getApiBase, listJobs, listModels } from '../jobsApi';
 import { computeCalls, type Candidate } from './leaderboardApi';
 
 /** Минимум кандидатов для сравнения (E20). */
@@ -90,6 +90,10 @@ const errorText = async (response: Response): Promise<string> => {
     const payload = (await response.json()) as { detail?: unknown };
     if (typeof payload.detail === 'string') {
       return payload.detail;
+    }
+    if (Array.isArray(payload.detail)) {
+      // D7-AW: 422 — loc + msg, как в jobsApi, а не JSON.stringify.
+      return formatValidationDetail(payload.detail);
     }
     if (payload.detail !== undefined) {
       return JSON.stringify(payload.detail);
@@ -424,7 +428,10 @@ export const RecalcForm = ({ token, candidates, defaultDataset, onStarted, onClo
           try {
             setProgress(await fetchProgress(token, jobId));
           } catch {
-            // Состояние покажет следующий опрос.
+            // D7-AW: job уже не читается — снимаем его, иначе форма
+            // залипнет на устаревшем jobId и «Запустить» останется disabled.
+            setJobId(null);
+            setProgress(null);
           }
         }
       } else {

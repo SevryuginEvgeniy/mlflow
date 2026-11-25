@@ -102,11 +102,14 @@ describe('JobsPage: 409 при отмене', () => {
     jest.clearAllMocks();
     window.localStorage.clear();
     window.sessionStorage.setItem('zala.apiToken', 'test-token');
+    // Опрос раз в 5 с не должен добавлять вызовы listJobs в тестах.
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
     window.sessionStorage.clear();
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
   });
 
   it('одиночная отмена 409 перечитывает очередь', async () => {
@@ -142,5 +145,40 @@ describe('JobsPage: 409 при отмене', () => {
 
     await waitFor(() => expect(listJobsMock.mock.calls.length).toBeGreaterThan(before));
     expect(await screen.findByText('группа занята')).toBeTruthy();
+  });
+
+  it('одиночная отмена 500 не перечитывает очередь', async () => {
+    listJobsMock.mockResolvedValue({ jobs: [job({ status: 'running' })], total: 1 });
+    cancelJobMock.mockRejectedValue(new ZalaApiError('внутренняя ошибка', 500));
+    jest.spyOn(window, 'confirm').mockReturnValue(true);
+
+    renderPage();
+    const cancel = await screen.findByRole('button', { name: 'Остановить' });
+    const before = listJobsMock.mock.calls.length;
+
+    await userEvent.click(cancel);
+
+    expect(await screen.findByText('внутренняя ошибка')).toBeTruthy();
+    expect(listJobsMock.mock.calls.length).toBe(before);
+  });
+
+  it('отмена группы 500 не перечитывает очередь', async () => {
+    listJobsMock.mockResolvedValue({
+      jobs: [
+        job({ jobId: 'job-g1', groupId: 'grp-1', status: 'running' }),
+        job({ jobId: 'job-g2', groupId: 'grp-1', status: 'pending' }),
+      ],
+      total: 2,
+    });
+    cancelGroupMock.mockRejectedValue(new ZalaApiError('группа недоступна', 500));
+
+    renderPage();
+    const groupCancel = await screen.findByRole('button', { name: 'Отменить группу' });
+    const before = listJobsMock.mock.calls.length;
+
+    await userEvent.click(groupCancel);
+
+    expect(await screen.findByText('группа недоступна')).toBeTruthy();
+    expect(listJobsMock.mock.calls.length).toBe(before);
   });
 });

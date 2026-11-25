@@ -36,6 +36,8 @@ jest.mock('../datasetsApi', () => ({
 }));
 
 jest.mock('../jobsApi', () => {
+  // Настоящий formatValidationDetail нужен форме для 422-детали.
+  const actual = jest.requireActual<typeof import('../jobsApi')>('../jobsApi');
   class MockZalaApiError extends Error {
     readonly status: number;
 
@@ -46,6 +48,7 @@ jest.mock('../jobsApi', () => {
     }
   }
   return {
+    ...actual,
     ZalaApiError: MockZalaApiError,
     getApiBase: () => '',
     listJobs: jest.fn(async () => ({ jobs: [], total: 0 })),
@@ -172,6 +175,68 @@ describe('RecalcForm: 409', () => {
     await userEvent.click(cancel);
 
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Отменить расчёт' })).toBeNull());
+    expect(await screen.findByText(/Расчёт уже завершён или его состояние изменилось/)).toBeTruthy();
+  });
+
+  it('422 постановки: detail-массив читается loc+msg', async () => {
+    listJobsMock.mockResolvedValue({ jobs: [], total: 0 });
+    mockFetch((url, init) => {
+      if (url.endsWith('/rating/recalc') && init?.method === 'POST') {
+        return errorResponse(422, {
+          detail: [
+            { loc: ['body', 'candidate_ids'], msg: 'at least 2 candidates required' },
+            { loc: ['body', 'samples'], msg: 'ensure this value is greater than 4' },
+          ],
+        });
+      }
+      if (url.includes('/estimate')) {
+        return okResponse({ minutes: 1, source: 'history' });
+      }
+      return okResponse({});
+    });
+
+    renderForm();
+    const start = await screen.findByRole('button', { name: 'Запустить' });
+    await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
+
+    await userEvent.click(start);
+
+    expect(
+      await screen.findByText(
+        'body.candidate_ids: at least 2 candidates required; body.samples: ensure this value is greater than 4',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText('Запуск не удался')).toBeTruthy();
+  });
+
+  it('отмена 409 + прогресс 404: jobId/progress сбрасываются, форма разблокирована', async () => {
+    listJobsMock
+      .mockResolvedValueOnce({ jobs: [matrixJob()], total: 1 })
+      .mockResolvedValueOnce({ jobs: [], total: 0 })
+      .mockResolvedValue({ jobs: [], total: 0 });
+    let progressCalls = 0;
+    mockFetch((url) => {
+      if (url.endsWith('/cancel')) {
+        return errorResponse(409, { detail: 'расчёт уже завершён' });
+      }
+      if (url.includes('/rating/recalc/')) {
+        progressCalls += 1;
+        if (progressCalls === 1) {
+          return okResponse({ status: 'running', stage: 'этап 1', done: 0, total: null });
+        }
+        return errorResponse(404, { detail: 'расчёт не найден' });
+      }
+      return okResponse({ minutes: 1, source: 'history' });
+    });
+
+    renderForm();
+    const cancel = await screen.findByRole('button', { name: 'Отменить расчёт' });
+    await userEvent.click(cancel);
+
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Запустить' }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    expect(screen.queryByRole('button', { name: 'Отменить расчёт' })).toBeNull();
     expect(await screen.findByText(/Расчёт уже завершён или его состояние изменилось/)).toBeTruthy();
   });
 

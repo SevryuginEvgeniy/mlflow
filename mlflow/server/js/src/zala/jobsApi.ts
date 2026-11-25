@@ -422,7 +422,7 @@ const toZalaJob = (raw: RawJob): ZalaJob => ({
  * `loc` — путь до поля (`["body", "dataset"]`), `msg` — причина. Склеиваем
  * в `body.dataset: field required`; строки без `loc`/`msg` не теряем.
  */
-const formatValidationDetail = (items: unknown[]): string =>
+export const formatValidationDetail = (items: unknown[]): string =>
   items
     .map((item) => {
       if (typeof item === 'string') {

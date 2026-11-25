@@ -54,4 +54,9 @@ describe('jobsApi: detail ошибки', () => {
     failWith(409, { revision: 9, items: [] });
     await expect(listJobs()).rejects.toThrow('HTTP 409');
   });
+
+  it('структурированный detail-объект — прежний JSON.stringify', async () => {
+    failWith(409, { detail: { code: 'stale_revision', revision: 9 } });
+    await expect(listJobs()).rejects.toThrow('{"code":"stale_revision","revision":9}');
+  });
 });
