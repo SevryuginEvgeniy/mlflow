@@ -417,6 +417,32 @@ const toZalaJob = (raw: RawJob): ZalaJob => ({
 });
 
 /**
+ * Читаемый текст 422-детали FastAPI: `[{loc: [...], msg: "..."}]`.
+ *
+ * `loc` — путь до поля (`["body", "dataset"]`), `msg` — причина. Склеиваем
+ * в `body.dataset: field required`; строки без `loc`/`msg` не теряем.
+ */
+const formatValidationDetail = (items: unknown[]): string =>
+  items
+    .map((item) => {
+      if (typeof item === 'string') {
+        return item;
+      }
+      if (item && typeof item === 'object') {
+        const entry = item as { loc?: unknown; msg?: unknown };
+        const loc = Array.isArray(entry.loc) ? entry.loc.map((part) => String(part)).join('.') : '';
+        const msg = typeof entry.msg === 'string' ? entry.msg : '';
+        if (loc || msg) {
+          return [loc, msg].filter((part) => part.length > 0).join(': ');
+        }
+        return JSON.stringify(item);
+      }
+      return String(item);
+    })
+    .filter((line) => line.length > 0)
+    .join('; ');
+
+/**
  * Запрос к сервису с единым форматом ошибок.
  *
  * FastAPI отдаёт ошибки как `{"detail": ...}`; `detail` бывает строкой
@@ -449,7 +475,11 @@ const request = async <T>(path: string, init?: RequestInit, token?: string): Pro
       const rawDetail = payload?.detail;
       if (typeof rawDetail === 'string') {
         detail = rawDetail;
+      } else if (Array.isArray(rawDetail)) {
+        // 422: список ошибок валидации — loc + msg, а не JSON.stringify.
+        detail = formatValidationDetail(rawDetail);
       } else if (rawDetail !== undefined) {
+        // Структурированная деталь (409 ранжирования и пр.) — как раньше.
         detail = JSON.stringify(rawDetail);
       }
     } catch {

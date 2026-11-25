@@ -189,6 +189,9 @@ export const RecalcForm = ({ token, candidates, defaultDataset, onStarted, onClo
   const [jobId, setJobId] = useState<string | null>(null);
   const [progress, setProgress] = useState<RecalcProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Заголовок ошибки: «Запуск не удался» — только для постановки; у отмены
+  // по 409 он нейтральный (D7-AW).
+  const [errorTitle, setErrorTitle] = useState('Запуск не удался');
   const [submitting, setSubmitting] = useState(false);
   const [estimate, setEstimate] = useState<RecalcEstimate | null>(null);
   const [estimateLoading, setEstimateLoading] = useState(false);
@@ -290,8 +293,11 @@ export const RecalcForm = ({ token, candidates, defaultDataset, onStarted, onClo
     };
   }, [dataset, datasets, selectedCandidates, selectedJudges, samplesValid, samplesValue]);
 
-  /** Подхватить идущий расчёт из очереди (после перезагрузки или 409). */
-  const refreshActive = useCallback(async () => {
+  /**
+   * Подхватить идущий расчёт из очереди (после перезагрузки или 409).
+   * Возвращает найденный job_id или `null`, если очередь его уже не видит.
+   */
+  const refreshActive = useCallback(async (): Promise<string | null> => {
     try {
       const [running, pending] = await Promise.all([
         listJobs({ status: 'running', limit: 50 }),
@@ -300,10 +306,12 @@ export const RecalcForm = ({ token, candidates, defaultDataset, onStarted, onClo
       const found = [...running.jobs, ...pending.jobs].find((job) => job.taskName === MATRIX_JOB_TASK_NAME);
       if (found) {
         setJobId(found.jobId);
+        return found.jobId;
       }
     } catch {
       // Очередь недоступна — не блокируем форму, 409 покажет сервис.
     }
+    return null;
   }, []);
 
   useEffect(() => {
@@ -370,6 +378,7 @@ export const RecalcForm = ({ token, candidates, defaultDataset, onStarted, onClo
     }
     setSubmitting(true);
     setError(null);
+    setErrorTitle('Запуск не удался');
     try {
       const created = await startRecalc(token, {
         dataset,
@@ -397,13 +406,32 @@ export const RecalcForm = ({ token, candidates, defaultDataset, onStarted, onClo
       return;
     }
     setError(null);
+    setErrorTitle('Запуск не удался');
     try {
       await cancelRecalc(token, jobId);
       setProgress(await fetchProgress(token, jobId));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (e instanceof ZalaApiError && e.status === 409) {
+        // D7-AW: 409 — расчёт уже завершён/отменён или строку держит чужая
+        // транзакция. Это не сбой запуска: нейтральный текст и перечитать
+        // состояние, иначе форма залипает на устаревшем job.
+        setErrorTitle('Состояние расчёта изменилось');
+        setError('Расчёт уже завершён или его состояние изменилось — обновили данные очереди.');
+        const activeJobId = await refreshActive();
+        if (!activeJobId) {
+          // Очередь расчёт уже не показывает — читаем прогресс напрямую,
+          // чтобы кнопка «Запустить» разблокировалась.
+          try {
+            setProgress(await fetchProgress(token, jobId));
+          } catch {
+            // Состояние покажет следующий опрос.
+          }
+        }
+      } else {
+        setError(e instanceof Error ? e.message : String(e));
+      }
     }
-  }, [jobId, token]);
+  }, [jobId, token, refreshActive]);
 
   const estimateText = (): string => {
     if (estimateLoading) {
@@ -589,12 +617,7 @@ export const RecalcForm = ({ token, candidates, defaultDataset, onStarted, onClo
       </div>
 
       {error && (
-        <Alert
-          componentId="zala.leaderboard.recalc.error"
-          type="error"
-          message="Запуск не удался"
-          description={error}
-        />
+        <Alert componentId="zala.leaderboard.recalc.error" type="error" message={errorTitle} description={error} />
       )}
 
       <div css={{ display: 'flex', alignItems: 'center', gap: theme.spacing.sm }}>

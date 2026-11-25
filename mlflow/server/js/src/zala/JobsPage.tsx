@@ -1026,6 +1026,11 @@ export const JobsPage = () => {
         await refresh(false);
       } catch (e: unknown) {
         handleActionError(e);
+        // D7-AW: 409 — строку уже отменили или её держит чужая транзакция.
+        // Причину показываем, но очередь перечитываем: иначе строка врёт.
+        if (e instanceof ZalaApiError && e.status === 409) {
+          await refresh(false);
+        }
       } finally {
         setPendingJobId(null);
       }
@@ -1150,6 +1155,11 @@ export const JobsPage = () => {
         await refresh(false);
       } catch (e: unknown) {
         setActionError(errorText(e));
+        // D7-AW: при 409 часть задач группы уже отменена — перечитываем
+        // очередь, чтобы не показывать устаревшие статусы.
+        if (e instanceof ZalaApiError && e.status === 409) {
+          await refresh(false);
+        }
       }
     },
     [token, refresh],
