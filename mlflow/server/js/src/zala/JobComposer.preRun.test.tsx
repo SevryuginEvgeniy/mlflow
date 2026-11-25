@@ -165,21 +165,31 @@ describe('JobComposer: §2 «разрешить модели судить сам
   });
 
   it('чекбокс есть и по умолчанию выключен', () => {
-    renderComposer({ availableRoles: { judge: 'модель-судья' } });
+    renderComposer({ availableRoles: { judge: 'модель-судья' }, modelRoles: { judge: 'DS-CLUSTER' } });
     const box = byComponentId('zala.jobs.form.allow_self_judge') as HTMLInputElement;
     expect(box.checked).toBe(false);
     expect(screen.getByText('Разрешить модели судить саму себя')).toBeTruthy();
   });
 
   it('отметка зовёт setAllowSelfJudge(true)', async () => {
-    const props = renderComposer({ availableRoles: { judge: 'модель-судья' } });
+    const props = renderComposer({ availableRoles: { judge: 'модель-судья' }, modelRoles: { judge: 'DS-CLUSTER' } });
     await userEvent.click(byComponentId('zala.jobs.form.allow_self_judge'));
     expect(props.setAllowSelfJudge).toHaveBeenCalledWith(true);
   });
 
   it('включённый флаг отрисован отмеченным', () => {
-    renderComposer({ allowSelfJudge: true });
+    renderComposer({ allowSelfJudge: true, modelRoles: { judge: 'DS-CLUSTER' } });
     expect((byComponentId('zala.jobs.form.allow_self_judge') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('без выбранной роли judge блок не рисуется', () => {
+    renderComposer({ availableRoles: { judge: 'модель-судья' } });
+    expect(document.querySelector('[data-component-id="zala.jobs.form.allow_self_judge"]')).toBeNull();
+  });
+
+  it('роль judge в реестре без значения в селекте — блок не рисуется', () => {
+    renderComposer({ availableRoles: { judge: 'модель-судья' }, modelRoles: { judge: '' } });
+    expect(document.querySelector('[data-component-id="zala.jobs.form.allow_self_judge"]')).toBeNull();
   });
 });
 

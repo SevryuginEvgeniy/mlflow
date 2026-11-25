@@ -618,19 +618,23 @@ export const JobComposer = ({
           ) : null}
 
           {/* §2 спеки 2026-11-10: осознанное разрешение судье оценивать свою
-              же модель; без отметки действует прежний запрет (422). */}
-          <Stack gap="xs">
-            <Checkbox
-              componentId="zala.jobs.form.allow_self_judge"
-              isChecked={allowSelfJudge}
-              onChange={(checked) => setAllowSelfJudge(checked)}
-            >
-              Разрешить модели судить саму себя
-            </Checkbox>
-            <Text tone="muted" size="caption">
-              Судья совпадёт с моделью прогона: вердикты помечаются и в рейтинг не идут.
-            </Text>
-          </Stack>
+              же модель; без отметки действует прежний запрет (422). Блок нужен
+              только когда в селекте роли выбран судья: без выбранной роли флаг
+              ни на что не влияет. */}
+          {modelRoles['judge'] ? (
+            <Stack gap="xs">
+              <Checkbox
+                componentId="zala.jobs.form.allow_self_judge"
+                isChecked={allowSelfJudge}
+                onChange={(checked) => setAllowSelfJudge(checked)}
+              >
+                Разрешить модели судить саму себя
+              </Checkbox>
+              <Text tone="muted" size="caption">
+                Судья совпадёт с моделью прогона: вердикты помечаются и в рейтинг не идут.
+              </Text>
+            </Stack>
+          ) : null}
 
           <Field label="Время запуска" hint="Пусто — сразу; иначе задача ждёт назначенного времени." htmlFor="zala-jobs-scheduled-at">
             <Input

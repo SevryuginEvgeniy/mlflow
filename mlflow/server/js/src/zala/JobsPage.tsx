@@ -962,6 +962,9 @@ export const JobsPage = () => {
           }
         }
       }
+      // §2: флаг само-оценки — разовое разрешение. После успешной постановки
+      // возвращаем его в дефолт (off), чтобы он не залипал на следующем прогоне.
+      setAllowSelfJudge(false);
       await refresh(false);
     } catch (e: unknown) {
       if (e instanceof ZalaApiError && e.status === 401) {

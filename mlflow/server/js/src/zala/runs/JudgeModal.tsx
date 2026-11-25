@@ -77,14 +77,18 @@ export const JudgeModal = ({ runId, runModel, visible, onClose, onSubmitted }: J
     let cancelled = false;
     setError(null);
     setNotice(null);
+    // Галочка не залипает: модалка не размонтируется (`RunInspector` держит её
+    // смонтированной), поэтому состояние сбрасываем на каждом открытии.
+    setAllowSelfJudge(false);
     listModels()
       .then((items) => {
         if (cancelled) {
           return;
         }
-        const allowed = items.filter((item) => item !== runModel);
-        setModels(allowed);
-        setJudgeModel((current) => (current && allowed.includes(current) ? current : ''));
+        // Модель прогона остаётся в списке (подпись «эта же модель»): выбрать её
+        // можно только с явным флагом, иначе submit заблокирован.
+        setModels(items);
+        setJudgeModel((current) => (current && items.includes(current) ? current : ''));
       })
       .catch((e: unknown) => {
         if (!cancelled) {
@@ -145,6 +149,8 @@ export const JudgeModal = ({ runId, runModel, visible, onClose, onSubmitted }: J
         token,
       );
       setNotice(`Job ${job.jobId} поставлен в очередь`);
+      // Разрешение разовое: после отправки флаг возвращается в дефолт (off).
+      setAllowSelfJudge(false);
       onSubmitted?.(job.jobId);
     } catch (e) {
       if (e instanceof ZalaApiError && e.status === 401) {
@@ -156,6 +162,9 @@ export const JudgeModal = ({ runId, runModel, visible, onClose, onSubmitted }: J
       setSubmitting(false);
     }
   }, [allowSelfJudge, concurrency, judgeModel, kinds, onSubmitted, referenceRunId, runId]);
+
+  // Модель прогона в роли судьи: без явного флага отправка заблокирована.
+  const selfJudgeBlocked = judgeModel !== '' && judgeModel === runModel && !allowSelfJudge;
 
   return (
     <Modal
@@ -180,7 +189,7 @@ export const JudgeModal = ({ runId, runModel, visible, onClose, onSubmitted }: J
           >
             {models.map((model) => (
               <SimpleSelectOption key={model} value={model}>
-                {model}
+                {model === runModel ? `${model} (эта же модель)` : model}
               </SimpleSelectOption>
             ))}
           </SimpleSelect>
@@ -262,11 +271,25 @@ export const JudgeModal = ({ runId, runModel, visible, onClose, onSubmitted }: J
         {error && <Alert type="error" componentId="zala.judge.error" message={error} />}
         {notice && <Alert type="success" componentId="zala.judge.notice" message={notice} />}
 
+        {selfJudgeBlocked && (
+          <div data-component-id="zala.judge.self_judge_hint">
+            <Typography.Text size="sm" color="secondary">
+              Выбрана модель прогона: включите «Разрешить модели судить саму себя», иначе отправка недоступна.
+            </Typography.Text>
+          </div>
+        )}
+
         <div css={{ display: 'flex', gap: theme.spacing.sm, justifyContent: 'flex-end' }}>
           <Button componentId="zala.judge.cancel" onClick={onClose}>
             Отмена
           </Button>
-          <Button componentId="zala.judge.submit" type="primary" loading={submitting} onClick={() => void submit()}>
+          <Button
+            componentId="zala.judge.submit"
+            type="primary"
+            loading={submitting}
+            disabled={selfJudgeBlocked}
+            onClick={() => void submit()}
+          >
             Оценить
           </Button>
         </div>

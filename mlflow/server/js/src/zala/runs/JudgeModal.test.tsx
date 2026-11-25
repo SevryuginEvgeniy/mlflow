@@ -62,12 +62,12 @@ const renderModal = (overrides: Partial<ComponentProps<typeof JudgeModal>> = {})
     onClose: jest.fn(),
     ...overrides,
   };
-  renderWithIntl(
+  const view = renderWithIntl(
     <DesignSystemProvider>
       <JudgeModal {...props} />
     </DesignSystemProvider>,
   );
-  return props;
+  return { props, view };
 };
 
 const openModelSelect = async () => {
@@ -82,12 +82,12 @@ describe('E31: модалка «Оценить прогон»', () => {
     jest.mocked(createJudgeJob).mockResolvedValue(job('job-0001'));
   });
 
-  it('E31: модалка открывается и исключает модель прогона из списка судей', async () => {
+  it('E31: модалка открывается, модель прогона в списке и помечена «эта же модель»', async () => {
     renderModal();
     expect(await screen.findByText('Оценить прогон')).toBeTruthy();
     await openModelSelect();
     expect(await screen.findByText('DS-CLUSTER')).toBeTruthy();
-    expect(screen.queryByText('GLM-CLUSTER')).toBeNull();
+    expect(await screen.findByText('GLM-CLUSTER (эта же модель)')).toBeTruthy();
   });
 
   it('E31: при visible=false модалка не рисуется', () => {
@@ -210,5 +210,43 @@ describe('§2 спеки 2026-11-10: «разрешить модели суди�
     await submitWithJudge();
     await waitFor(() => expect(createJudgeJob).toHaveBeenCalled());
     expect(jest.mocked(createJudgeJob).mock.calls[0][0].allowSelfJudge).toBe(true);
+  });
+
+  it('галочка сбрасывается при повторном открытии модалки', async () => {
+    const { view } = renderModal();
+    await userEvent.click(byComponentId('zala.judge.allow_self_judge'));
+    expect((byComponentId('zala.judge.allow_self_judge') as HTMLInputElement).checked).toBe(true);
+    const modal = (visible: boolean) => (
+      <DesignSystemProvider>
+        <JudgeModal runId="run-0001-aaaa" runModel="GLM-CLUSTER" visible={visible} onClose={jest.fn()} />
+      </DesignSystemProvider>
+    );
+    view.rerender(modal(false));
+    view.rerender(modal(true));
+    await waitFor(() => expect((byComponentId('zala.judge.allow_self_judge') as HTMLInputElement).checked).toBe(false));
+  });
+
+  it('после успешной отправки галочка сброшена', async () => {
+    renderModal();
+    await userEvent.click(byComponentId('zala.judge.allow_self_judge'));
+    await submitWithJudge();
+    await waitFor(() => expect(createJudgeJob).toHaveBeenCalled());
+    await waitFor(() => expect((byComponentId('zala.judge.allow_self_judge') as HTMLInputElement).checked).toBe(false));
+  });
+
+  it('модель прогона без флага — submit заблокирован и видна подсказка', async () => {
+    renderModal();
+    await openModelSelect();
+    await userEvent.click(await screen.findByText('GLM-CLUSTER (эта же модель)'));
+    await userEvent.click(screen.getByRole('checkbox', { name: 'single' }));
+    expect((byComponentId('zala.judge.submit') as HTMLButtonElement).disabled).toBe(true);
+    expect(byComponentId('zala.judge.self_judge_hint').textContent).toMatch(/включите/);
+    await userEvent.click(byComponentId('zala.judge.allow_self_judge'));
+    expect((byComponentId('zala.judge.submit') as HTMLButtonElement).disabled).toBe(false);
+    await userEvent.click(byComponentId('zala.judge.submit'));
+    await waitFor(() => expect(createJudgeJob).toHaveBeenCalled());
+    const payload = jest.mocked(createJudgeJob).mock.calls[0][0];
+    expect(payload.judgeModel).toBe('GLM-CLUSTER');
+    expect(payload.allowSelfJudge).toBe(true);
   });
 });
