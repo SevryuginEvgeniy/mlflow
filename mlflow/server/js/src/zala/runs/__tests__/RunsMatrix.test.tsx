@@ -109,7 +109,36 @@ describe('порядок колонок §3.1', () => {
   });
 
   it('незнакомая метрика уходит в конец («Прочее»)', () => {
-    expect(sortMetricNames(['package_hallucination', 'pass_at_k'])).toEqual(['pass_at_k', 'package_hallucination']);
+    expect(sortMetricNames(['brand_new_metric', 'pass_at_k'])).toEqual(['pass_at_k', 'brand_new_metric']);
+  });
+
+  it('R-14: «Детекторы» — точный порядок реестра', () => {
+    expect(
+      sortMetricNames([
+        'tool_call_format_error',
+        'seq_rep_3',
+        'package_hallucination',
+        'json_format_error',
+        'distinct_3',
+        'seq_rep_2',
+        'distinct_2',
+      ]),
+    ).toEqual([
+      'package_hallucination',
+      'distinct_2',
+      'distinct_3',
+      'seq_rep_2',
+      'seq_rep_3',
+      'json_format_error',
+      'tool_call_format_error',
+    ]);
+  });
+
+  it('R-14: «Детекторы» идут перед «Прочим»', () => {
+    expect(sortMetricNames(['brand_new_metric', 'package_hallucination'])).toEqual([
+      'package_hallucination',
+      'brand_new_metric',
+    ]);
   });
 });
 

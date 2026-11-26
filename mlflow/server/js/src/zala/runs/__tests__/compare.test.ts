@@ -78,6 +78,15 @@ describe('directionOf (E19 — метрика без направления)', (
     expect(directionOf('package_hallucination')).toBe('down');
   });
 
+  it('R-14: детекторы — distinct растёт, повторы и ошибки формата падают', () => {
+    expect(directionOf('distinct_2')).toBe('up');
+    expect(directionOf('distinct_3')).toBe('up');
+    expect(directionOf('seq_rep_2')).toBe('down');
+    expect(directionOf('seq_rep_3')).toBe('down');
+    expect(directionOf('json_format_error')).toBe('down');
+    expect(directionOf('tool_call_format_error')).toBe('down');
+  });
+
   it('D12: направления perf-метрик', () => {
     expect(directionOf('tokens_per_sec')).toBe('up');
     expect(directionOf('retry_rate')).toBe('down');
@@ -280,6 +289,22 @@ describe('conditionsDiff (E5 — штампы разошлись)', () => {
     const sections = commonSections(diff);
     expect(sections.has('Судья')).toBe(false);
     expect(sections.has('Качество ответа')).toBe(true);
+  });
+
+  it('R-14: prompts diff скрывает «Язык»/«Детекторы», Performance/Cost остаются', () => {
+    const diff = conditionsDiff(stamp(), stamp({ prompts: 'other' }));
+    const sections = commonSections(diff);
+    expect(sections.has('Язык')).toBe(false);
+    expect(sections.has('Детекторы')).toBe(false);
+    expect(sections.has('Производительность')).toBe(true);
+    expect(sections.has('Стоимость')).toBe(true);
+  });
+
+  it('R-14: judge_stamp diff оставляет «Язык»/«Детекторы»', () => {
+    const diff = conditionsDiff(stamp(), stamp({ judge_stamp: 'other' }));
+    const sections = commonSections(diff);
+    expect(sections.has('Язык')).toBe(true);
+    expect(sections.has('Детекторы')).toBe(true);
   });
 });
 
@@ -607,6 +632,48 @@ describe('форматирование', () => {
   });
 });
 
+describe('R-14: секция «Детекторы»', () => {
+  const DETECTOR_METRICS = [
+    'package_hallucination',
+    'distinct_2',
+    'distinct_3',
+    'seq_rep_2',
+    'seq_rep_3',
+    'json_format_error',
+    'tool_call_format_error',
+  ];
+
+  it('package_hallucination и шесть счётчиков — в «Детекторах»', () => {
+    DETECTOR_METRICS.forEach((name) => expect(sectionOfMetric(name)).toBe('Детекторы'));
+  });
+
+  it('внутри секции — порядок реестра, «Детекторы» перед «Прочим»', () => {
+    const shuffled = [
+      'tool_call_format_error',
+      'seq_rep_3',
+      'package_hallucination',
+      'json_format_error',
+      'distinct_3',
+      'seq_rep_2',
+      'distinct_2',
+    ];
+    const a = run({ metrics: shuffled.map((name) => metric(name, 1)) });
+    const b = run({ runId: 'run-b', metrics: shuffled.map((name) => metric(name, 2)) });
+    const result = compareRows(a, b);
+    expect(result.sections.map((section) => section.name)).toEqual(['Детекторы']);
+    expect(result.sections[0].rows.map((row) => row.name)).toEqual(DETECTOR_METRICS);
+  });
+
+  it('«Детекторы» идут перед «Прочим»', () => {
+    const a = run({ metrics: [metric('brand_new_metric', 1), metric('package_hallucination', 0.1)] });
+    const b = run({
+      runId: 'run-b',
+      metrics: [metric('brand_new_metric', 2), metric('package_hallucination', 0.2)],
+    });
+    expect(compareRows(a, b).sections.map((section) => section.name)).toEqual(['Детекторы', 'Прочее']);
+  });
+});
+
 describe('sectionOfMetric (§3.1)', () => {
   it('секции по фактическим именам', () => {
     expect(sectionOfMetric('pass_at_k')).toBe('Качество ответа');
@@ -617,6 +684,8 @@ describe('sectionOfMetric (§3.1)', () => {
     expect(sectionOfMetric('cost_per_solved_task')).toBe('Стоимость');
     expect(sectionOfMetric('inspect.accuracy')).toBe('Inspect');
     expect(sectionOfMetric('inspect.tokens.total_tokens')).toBe('Inspect');
+    expect(sectionOfMetric('delta_ru_en')).toBe('Язык');
+    expect(sectionOfMetric('package_hallucination')).toBe('Детекторы');
     expect(sectionOfMetric('brand_new_metric')).toBe('Прочее');
   });
 

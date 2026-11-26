@@ -160,6 +160,9 @@ function enableOptionalTypescript(config) {
       '**/*.test.tsx',
       '**/*.stories.tsx',
     ].map((pattern) => path.join(__dirname, 'src', pattern));
+    // Host production build OOMs at the default 2048 MB worker limit; the
+    // machine has headroom, so give the type-check worker 8 GB.
+    ForkTsCheckerPlugin.options.typescript.memoryLimit = 8192;
   } else {
     throw new Error('Failed to setup Typescript');
   }

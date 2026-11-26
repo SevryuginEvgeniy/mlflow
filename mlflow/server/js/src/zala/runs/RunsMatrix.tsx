@@ -25,8 +25,7 @@ import { Spinner, Tag, Typography, useDesignSystemTheme } from '@databricks/desi
 import type { ThemeType } from '@databricks/design-system';
 
 import type { CompareMetric, MetricDirection } from './compare';
-import { SECTION_ORDER, directionOf, formatMetricValue, sectionOfMetric } from './compare';
-import { REGISTRY_ORDER } from './RunInspector';
+import { METRIC_ORDER, SECTION_ORDER, directionOf, formatMetricValue, sectionOfMetric } from './compare';
 
 /** Строка матрицы: прогон и его метрики (`null` — ещё не загружены). */
 export interface MatrixRun {
@@ -88,8 +87,8 @@ export const heatCell = (
 /** Порядок метрики: секция §3.1, затем реестр, затем имя. */
 const metricRank = (name: string): number => {
   const sectionIndex = (SECTION_ORDER as readonly string[]).indexOf(sectionOfMetric(name));
-  const registryIndex = REGISTRY_ORDER.indexOf(name);
-  return sectionIndex * 1000 + (registryIndex === -1 ? REGISTRY_ORDER.length : registryIndex);
+  const registryIndex = METRIC_ORDER.indexOf(name);
+  return sectionIndex * 1000 + (registryIndex === -1 ? METRIC_ORDER.length : registryIndex);
 };
 
 /** Сортировка имён метрик по §3.1 (секции, внутри — реестр, незнакомые в конце). */

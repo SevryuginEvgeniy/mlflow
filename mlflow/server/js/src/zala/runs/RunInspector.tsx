@@ -77,7 +77,10 @@ export const MIN_N = 5;
 /** Секция для метрик вне таблицы §3.1. */
 export const OTHER_SECTION = 'Прочее';
 
-/** Порядок секций фиксирован §3.1; «Прочее» — всегда последняя. */
+/**
+ * Порядок секций фиксирован §3.1; «Прочее» — всегда последняя. Guard:
+ * `RunInspector.test.tsx` сверяет имена/порядок с `SECTION_ORDER` из `compare.ts`.
+ */
 export const METRIC_SECTIONS: ReadonlyArray<{ name: string; patterns: readonly string[] }> = [
   {
     name: 'Качество ответа',
@@ -95,18 +98,38 @@ export const METRIC_SECTIONS: ReadonlyArray<{ name: string; patterns: readonly s
   },
   { name: 'Стоимость', patterns: ['cost_per_solved_task', 'chain_cost'] },
   { name: 'Inspect', patterns: ['inspect.*'] },
+  { name: 'Язык', patterns: ['delta_ru_en'] },
+  {
+    name: 'Детекторы',
+    patterns: [
+      'package_hallucination',
+      'distinct_2',
+      'distinct_3',
+      'seq_rep_2',
+      'seq_rep_3',
+      'json_format_error',
+      'tool_call_format_error',
+    ],
+  },
   { name: OTHER_SECTION, patterns: [] },
 ];
 
 /**
  * Порядок метрик внутри секции — порядок `default_registry().names`
- * (`metrics/registry.py:98-112`), а не алфавит (GOTCHAS п.30).
+ * (`metrics/registry.py`), а не алфавит (GOTCHAS п.30). Guard:
+ * `RunInspector.test.tsx` сверяет его с `METRIC_ORDER` из `compare.ts`.
  */
 export const REGISTRY_ORDER: readonly string[] = [
   'exact_match',
   'scorer_accuracy',
   'compile_rate',
   'package_hallucination',
+  'distinct_2',
+  'distinct_3',
+  'seq_rep_2',
+  'seq_rep_3',
+  'json_format_error',
+  'tool_call_format_error',
   'cost_per_solved_task',
   'pass_at_k',
   'pass_k',
@@ -121,6 +144,9 @@ export const REGISTRY_ORDER: readonly string[] = [
 /** Префикс наших метрик в MLflow (`metrics/publish.py:32`). */
 const METRIC_PREFIX = 'zala.metric.';
 
+/** Префикс судейских метрик (`judge/publish.py`). */
+const JUDGE_PREFIX = 'zala.judge.';
+
 /** Префикс метрик производительности (`runner/perf.py`). */
 const PERF_PREFIX = 'zala.perf.';
 
@@ -134,7 +160,7 @@ const TASK_TYPE_MARKER = '.task_type.';
 const BUCKET_MARKER = '_bucket_';
 
 /**
- * Снимает префикс `zala.metric.` / `zala.perf.`; не-строка и пустое дают `''`.
+ * Снимает префикс `zala.metric.` / `zala.judge.` / `zala.perf.`; не-строка и пустое дают `''`.
  *
  * `inspect.` не срезается: это имя метрики Inspect как есть (§3.1).
  */
@@ -145,6 +171,9 @@ export const stripMetricPrefix = (metricName: string): string => {
   const name = metricName.trim();
   if (name.startsWith(METRIC_PREFIX)) {
     return name.slice(METRIC_PREFIX.length);
+  }
+  if (name.startsWith(JUDGE_PREFIX)) {
+    return name.slice(JUDGE_PREFIX.length);
   }
   if (name.startsWith(PERF_PREFIX)) {
     return name.slice(PERF_PREFIX.length);

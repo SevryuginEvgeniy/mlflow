@@ -27,7 +27,7 @@ export type MetricDirection = 'up' | 'down' | 'none';
 /** Тон дельты: лучше / хуже / равно / не подсвечиваем. */
 export type DeltaTone = 'better' | 'worse' | 'equal' | 'none';
 
-/** Направления метрик — зеркало `METRIC_DIRECTION` (§3.8, 23 записи). */
+/** Направления метрик — зеркало `METRIC_DIRECTION` (§3.8, 30 записей). */
 export const METRIC_DIRECTION = {
   // качество ответа
   pass_at_k: 'up',
@@ -58,6 +58,14 @@ export const METRIC_DIRECTION = {
   tokens_total: 'down',
   // детекторы: меньше — лучше
   package_hallucination: 'down',
+  // R-14 — детекторы первой волны: разнообразие n-грамм растёт, повторы и
+  // ошибки формата (JSON/tool-call) падают.
+  distinct_2: 'up',
+  distinct_3: 'up',
+  seq_rep_2: 'down',
+  seq_rep_3: 'down',
+  json_format_error: 'down',
+  tool_call_format_error: 'down',
 } satisfies Record<string, MetricDirection>;
 
 /** Префикс наших метрик в MLflow (`metrics/publish.py`). */
@@ -105,6 +113,8 @@ export const SECTION_ORDER = [
   'Производительность',
   'Стоимость',
   'Inspect',
+  'Язык',
+  'Детекторы',
   OTHER_SECTION,
 ] as const;
 
@@ -117,14 +127,33 @@ const SECTION_PATTERNS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['Производительность', ['latency_*', 'tokens_*', 'retry_rate', 'queue_wait_s', 'calls_total', 'tokens_per_sec']],
   ['Стоимость', ['cost_per_solved_task', 'chain_cost']],
   ['Inspect', ['inspect.*']],
+  ['Язык', ['delta_ru_en']],
+  [
+    'Детекторы',
+    [
+      'package_hallucination',
+      'distinct_2',
+      'distinct_3',
+      'seq_rep_2',
+      'seq_rep_3',
+      'json_format_error',
+      'tool_call_format_error',
+    ],
+  ],
 ];
 
 /** Порядок метрик внутри секции — зеркало `default_registry().names`. */
-const METRIC_ORDER: readonly string[] = [
+export const METRIC_ORDER: readonly string[] = [
   'exact_match',
   'scorer_accuracy',
   'compile_rate',
   'package_hallucination',
+  'distinct_2',
+  'distinct_3',
+  'seq_rep_2',
+  'seq_rep_3',
+  'json_format_error',
+  'tool_call_format_error',
   'cost_per_solved_task',
   'pass_at_k',
   'pass_k',
@@ -543,11 +572,11 @@ export const conditionsDiff = (a: CompareStamp, b: CompareStamp): ConditionsDiff
 
 /** Секции, которые портит разошедшееся поле штампа (§3.7 «только общее»). */
 const STAMP_AFFECTED_SECTIONS: Record<keyof CompareStamp, readonly string[]> = {
-  dataset: ['Качество ответа', 'Судья', 'Траектория', 'Задача'],
-  scoring: ['Качество ответа', 'Задача'],
+  dataset: ['Качество ответа', 'Судья', 'Траектория', 'Задача', 'Язык', 'Детекторы'],
+  scoring: ['Качество ответа', 'Задача', 'Язык', 'Детекторы'],
   judge: ['Судья'],
-  ground_truth: ['Качество ответа', 'Судья'],
-  prompts: ['Качество ответа', 'Судья', 'Задача', 'Траектория'],
+  ground_truth: ['Качество ответа', 'Судья', 'Язык', 'Детекторы'],
+  prompts: ['Качество ответа', 'Судья', 'Задача', 'Траектория', 'Язык', 'Детекторы'],
   judge_stamp: ['Судья'],
 };
 

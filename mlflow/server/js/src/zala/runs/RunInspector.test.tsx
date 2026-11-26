@@ -15,7 +15,9 @@ import type { ZalaGroup } from '../jobsApi';
 import type { RunSampleData, RunSamplesData, RunSamplesPage } from './runsApi';
 import type { RunMetric, RunRow } from './RunInspector';
 import {
+  METRIC_SECTIONS,
   MIN_N,
+  REGISTRY_ORDER,
   RunInspector,
   SAMPLES_PENDING_TEXT,
   formatMetricValue,
@@ -30,7 +32,7 @@ import {
   sectionOfMetric,
   verdictMetrics,
 } from './RunInspector';
-import { toCompareRun } from './compare';
+import { METRIC_ORDER, SECTION_ORDER, toCompareRun } from './compare';
 
 const metric = (overrides: Partial<RunMetric> = {}): RunMetric => ({
   name: 'exact_match',
@@ -145,6 +147,16 @@ const metricRowTexts = (): string[] =>
     (node) => node.textContent ?? '',
   );
 
+describe('RunInspector — guard зеркала compare.ts', () => {
+  it('имена и порядок секций совпадают с SECTION_ORDER', () => {
+    expect(METRIC_SECTIONS.map((section) => section.name)).toEqual([...SECTION_ORDER]);
+  });
+
+  it('REGISTRY_ORDER совпадает с METRIC_ORDER', () => {
+    expect(REGISTRY_ORDER).toEqual(METRIC_ORDER);
+  });
+});
+
 describe('RunInspector — раскладка секций', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -159,12 +171,12 @@ describe('RunInspector — раскладка секций', () => {
     expect(grouped[1]?.metrics.map((entry) => entry.name)).toEqual(['brand_new_metric']);
   });
 
-  it('E8: «Прочее» всегда последняя, пустые секции отсутствуют', () => {
+  it('E8: пустые секции отсутствуют, package_hallucination — в «Детекторах»', () => {
     const grouped = groupMetricsBySection([
       metric({ name: 'package_hallucination', value: 0.02 }),
       metric({ name: 'pass_at_k', value: 0.4 }),
     ]);
-    expect(grouped.map((entry) => entry.section)).toEqual(['Качество ответа', 'Прочее']);
+    expect(grouped.map((entry) => entry.section)).toEqual(['Качество ответа', 'Детекторы']);
     expect(grouped.some((entry) => entry.section === 'Судья')).toBe(false);
   });
 
@@ -245,6 +257,72 @@ describe('RunInspector — раскладка секций', () => {
     expect(grouped.map((entry) => entry.section)).toEqual(['Качество ответа', 'Производительность']);
     expect(grouped[0]?.metrics.map((entry) => entry.name)).toEqual(['exact_match', 'exact_match.task_type.factuality']);
     expect(grouped[1]?.metrics.map((entry) => entry.name)).toEqual(['latency_p50', 'latency_p50_bucket_0_50k']);
+  });
+});
+
+describe('RunInspector — R-14: детекторы и Язык', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('package_hallucination — в «Детекторах»', () => {
+    const grouped = groupMetricsBySection([metric({ name: 'package_hallucination', value: 0.02 })]);
+    expect(grouped.map((entry) => entry.section)).toEqual(['Детекторы']);
+  });
+
+  it('brand_new_metric — в «Прочем» последней', () => {
+    const grouped = groupMetricsBySection([
+      metric({ name: 'brand_new_metric', value: 0.1 }),
+      metric({ name: 'package_hallucination', value: 0.02 }),
+    ]);
+    expect(grouped.map((entry) => entry.section)).toEqual(['Детекторы', 'Прочее']);
+    expect(grouped[grouped.length - 1]?.metrics.map((entry) => entry.name)).toEqual(['brand_new_metric']);
+  });
+
+  it('delta_ru_en — в «Языке»', () => {
+    const grouped = groupMetricsBySection([metric({ name: 'delta_ru_en', value: 0.1 })]);
+    expect(grouped.map((entry) => entry.section)).toEqual(['Язык']);
+  });
+
+  it('детекторы — порядок реестра, а не порядок появления', () => {
+    const shuffled = [
+      'tool_call_format_error',
+      'seq_rep_3',
+      'package_hallucination',
+      'json_format_error',
+      'distinct_3',
+      'seq_rep_2',
+      'distinct_2',
+    ];
+    const grouped = groupMetricsBySection(shuffled.map((name) => metric({ name, value: 0.1 })));
+    expect(grouped.map((entry) => entry.section)).toEqual(['Детекторы']);
+    expect(grouped[0]?.metrics.map((entry) => entry.name)).toEqual([
+      'package_hallucination',
+      'distinct_2',
+      'distinct_3',
+      'seq_rep_2',
+      'seq_rep_3',
+      'json_format_error',
+      'tool_call_format_error',
+    ]);
+  });
+
+  it('zala.judge.* остаётся в «Судье»', () => {
+    expect(sectionOfMetric('zala.judge.judge_score')).toBe('Судья');
+    expect(sectionOfMetric('zala.judge.judge_trajectory')).toBe('Судья');
+  });
+
+  it('«Язык» и «Детекторы» не свёрнуты по умолчанию', async () => {
+    renderInspector({
+      loadMetrics: async () => [
+        metric({ name: 'delta_ru_en', value: 0.1 }),
+        metric({ name: 'package_hallucination', value: 0.02 }),
+      ],
+    });
+    await userEvent.click(await screen.findByText('Метрики'));
+    await waitFor(() => expect(sectionTitles()).toEqual(['Язык', 'Детекторы']));
+    expect(metricRowTexts().some((text) => text.includes('delta_ru_en'))).toBe(true);
+    expect(metricRowTexts().some((text) => text.includes('package_hallucination'))).toBe(true);
   });
 });
 
