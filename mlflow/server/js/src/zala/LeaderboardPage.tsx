@@ -533,7 +533,13 @@ export const LeaderboardPage = (): JSX.Element => {
           <CenteredEmpty
             title="Рейтинг не рассчитан"
             description={
-              <Button componentId="zala.leaderboard.empty.recalc" onClick={() => setRecalcOpen(true)}>
+              // PREPROD-P6: тот же гейт, что у кнопки в шапке — иначе пустое
+              // состояние остаётся вторым входом в пересчёт без кандидатов.
+              <Button
+                componentId="zala.leaderboard.empty.recalc"
+                onClick={() => setRecalcOpen(true)}
+                disabled={candidates.length === 0}
+              >
                 Пересчитать рейтинг
               </Button>
             }

@@ -170,6 +170,15 @@ describe('LeaderboardPage: пересчёт без кандидатов (P6)', (
     expect(byComponentId('zala.leaderboard.recalc_hint').textContent).toMatch(/нет оценённых кандидатов/);
   });
 
+  it('пустое состояние не даёт второго входа в пересчёт без кандидатов', async () => {
+    // PREPROD-P6: кнопка в баннере «Рейтинг не рассчитан» — тот же гейт, что
+    // у кнопки в шапке, иначе acceptance «пересчёт заблокирован» обходится.
+    await renderPage();
+    await screen.findByText('Рейтинг не рассчитан');
+    const empty = byComponentId('zala.leaderboard.empty.recalc') as HTMLButtonElement;
+    expect(empty.disabled).toBe(true);
+  });
+
   it('с кандидатами кнопка активна, подсказки нет', async () => {
     mockFetch();
     await renderPage();
