@@ -62,7 +62,9 @@ export const JudgeModal = ({ runId, runModel, visible, onClose, onSubmitted }: J
   const { theme } = useDesignSystemTheme();
   const [models, setModels] = useState<string[]>([]);
   const [judgeModel, setJudgeModel] = useState('');
-  const [kinds, setKinds] = useState<JudgeKind[]>([]);
+  // P2: `single` отмечен по умолчанию — иначе «Оценить» упирается в
+  // «Выберите хотя бы один режим», и судейство молча не запускается.
+  const [kinds, setKinds] = useState<JudgeKind[]>(['single']);
   const [referenceRunId, setReferenceRunId] = useState('');
   const [concurrency, setConcurrency] = useState(DEFAULT_CONCURRENCY);
   const [allowSelfJudge, setAllowSelfJudge] = useState(false);

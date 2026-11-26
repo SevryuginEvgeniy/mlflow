@@ -164,3 +164,34 @@ describe('CompareSheet', () => {
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+/**
+ * P8-UI: лист — flex-колонка. Тело обязано забирать остаток высоты
+ * (`flex: 1`) и сжиматься (`minHeight: 0`), иначе `overflow: hidden` корня
+ * обрезает низ листа и прокрутка не работает.
+ *
+ * Свойства заданы инлайном (как в `RunRow.tsx`): css-проп emotion в jest не
+ * применяется, поэтому сжатие листа проверяется по `style` узлов.
+ */
+describe('CompareSheet: раскладка листа (P8-UI)', () => {
+  const byComponentId = (componentId: string): HTMLElement => {
+    const node = document.querySelector<HTMLElement>(`[data-component-id="${componentId}"]`);
+    expect(node).not.toBeNull();
+    return node as HTMLElement;
+  };
+
+  it('корень и тело сжимаются, тело прокручивается', () => {
+    renderSheet({
+      a: run({ metrics: [metric('pass_at_k', 0.4, 0.3, 0.45)] }),
+      b: run({ runId: 'run-b', runName: 'DS run', metrics: [metric('pass_at_k', 0.7, 0.6, 0.8)] }),
+    });
+
+    const sheet = byComponentId('zala.runs.compare_sheet');
+    expect(sheet.style.flex).toBe('1');
+    expect(sheet.style.minHeight).toMatch(/^0(px)?$/);
+
+    const body = byComponentId('zala.runs.compare_sheet.body');
+    expect(body.style.flex).toBe('1');
+    expect(body.style.minHeight).toMatch(/^0(px)?$/);
+  });
+});

@@ -100,7 +100,8 @@ describe('E31: модалка «Оценить прогон»', () => {
     renderModal({ onSubmitted });
     await openModelSelect();
     await userEvent.click(await screen.findByText('DS-CLUSTER'));
-    await userEvent.click(screen.getByRole('checkbox', { name: 'single' }));
+    // P2: `single` отмечен по умолчанию — ручной выбор режима не нужен.
+    expect((screen.getByRole('checkbox', { name: 'single' }) as HTMLInputElement).checked).toBe(true);
     const concurrency = document.querySelector<HTMLInputElement>('[data-component-id="zala.judge.concurrency"]');
     expect(concurrency).not.toBeNull();
     await userEvent.clear(concurrency as HTMLInputElement);
@@ -133,10 +134,22 @@ describe('E31: модалка «Оценить прогон»', () => {
     expect(createJudgeJob).not.toHaveBeenCalled();
   });
 
-  it('E31: без режимов — ошибка, job не ставится', async () => {
+  it('P2: судейство запускается без ручного выбора режима — по умолчанию single', async () => {
     renderModal();
     await openModelSelect();
     await userEvent.click(await screen.findByText('DS-CLUSTER'));
+    // Ни одного клика по режимам: дефолт `single` уходит в payload как есть.
+    await userEvent.click(document.querySelector('[data-component-id="zala.judge.submit"]') as HTMLElement);
+    await waitFor(() => expect(createJudgeJob).toHaveBeenCalled());
+    expect(jest.mocked(createJudgeJob).mock.calls[0][0].kinds).toEqual(['single']);
+  });
+
+  it('E31: все режимы сняты — ошибка, job не ставится', async () => {
+    renderModal();
+    await openModelSelect();
+    await userEvent.click(await screen.findByText('DS-CLUSTER'));
+    // Дефолтный `single` снимаем: пустой список режимов по-прежнему ошибка.
+    await userEvent.click(screen.getByRole('checkbox', { name: 'single' }));
     await userEvent.click(document.querySelector('[data-component-id="zala.judge.submit"]') as HTMLElement);
     expect(await screen.findByText(/Выберите хотя бы один режим/)).toBeTruthy();
     expect(createJudgeJob).not.toHaveBeenCalled();
@@ -147,7 +160,6 @@ describe('E31: модалка «Оценить прогон»', () => {
     renderModal();
     await openModelSelect();
     await userEvent.click(await screen.findByText('DS-CLUSTER'));
-    await userEvent.click(screen.getByRole('checkbox', { name: 'single' }));
     await userEvent.click(document.querySelector('[data-component-id="zala.judge.submit"]') as HTMLElement);
     expect(await screen.findByText(/Токен не задан/)).toBeTruthy();
     expect(createJudgeJob).not.toHaveBeenCalled();
@@ -158,7 +170,6 @@ describe('E31: модалка «Оценить прогон»', () => {
     renderModal();
     await openModelSelect();
     await userEvent.click(await screen.findByText('DS-CLUSTER'));
-    await userEvent.click(screen.getByRole('checkbox', { name: 'single' }));
     await userEvent.click(document.querySelector('[data-component-id="zala.judge.submit"]') as HTMLElement);
     expect(await screen.findByText(/Неверный токен/)).toBeTruthy();
   });
@@ -175,7 +186,7 @@ const byComponentId = (componentId: string): HTMLElement => {
 const submitWithJudge = async () => {
   await openModelSelect();
   await userEvent.click(await screen.findByText('DS-CLUSTER'));
-  await userEvent.click(screen.getByRole('checkbox', { name: 'single' }));
+  // Режим `single` уже отмечен по умолчанию (P2).
   await userEvent.click(byComponentId('zala.judge.submit'));
 };
 
@@ -238,7 +249,6 @@ describe('§2 спеки 2026-11-10: «разрешить модели суди�
     renderModal();
     await openModelSelect();
     await userEvent.click(await screen.findByText('GLM-CLUSTER (эта же модель)'));
-    await userEvent.click(screen.getByRole('checkbox', { name: 'single' }));
     expect((byComponentId('zala.judge.submit') as HTMLButtonElement).disabled).toBe(true);
     expect(byComponentId('zala.judge.self_judge_hint').textContent).toMatch(/включите/);
     await userEvent.click(byComponentId('zala.judge.allow_self_judge'));

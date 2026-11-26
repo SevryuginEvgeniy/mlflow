@@ -28,6 +28,7 @@ import {
 import type { ZalaDatasetDetail, ZalaDatasetSummary, ZalaSample } from './datasetsApi';
 import { getDataset, listDatasets } from './datasetsApi';
 import { ZalaApiError, getApiBase } from './jobsApi';
+import { GenAIMarkdownRenderer } from '../shared/web-shared/genai-markdown-renderer';
 
 /** Минимум сэмплов в канале для осмысленных метрик (как MIN_CHANNEL_SAMPLES). */
 const MIN_CHANNEL_SAMPLES = 5;
@@ -513,7 +514,8 @@ export const DatasetsPage = () => {
           </div>
 
           {/* Описание датасета: что проверяет и как устроен эксперимент.
-              Текст — markdown из docs/datasets/<name>.md (рендерим как pre-wrap). */}
+              Текст — markdown из docs/datasets/<name>.md; рендерим разметку,
+              а не сырой текст (P5): заголовки, списки и таблицы читаются. */}
           {!detailError && detail?.description && (
             <div
               css={{
@@ -527,16 +529,10 @@ export const DatasetsPage = () => {
                 О датасете
               </Typography.Title>
               <div
-                css={{
-                  whiteSpace: 'pre-wrap',
-                  fontFamily: 'monospace',
-                  fontSize: 12,
-                  lineHeight: 1.5,
-                  maxHeight: 420,
-                  overflow: 'auto',
-                }}
+                data-component-id="zala.datasets.description"
+                css={{ maxHeight: 420, overflow: 'auto' }}
               >
-                {detail.description}
+                <GenAIMarkdownRenderer>{detail.description}</GenAIMarkdownRenderer>
               </div>
             </div>
           )}

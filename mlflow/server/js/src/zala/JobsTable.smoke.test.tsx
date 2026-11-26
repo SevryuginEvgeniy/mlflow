@@ -353,3 +353,36 @@ describe('JobsTable', () => {
     expect(props.onPage).toHaveBeenCalledWith(3);
   });
 });
+
+/**
+ * P3: расписание видно всегда, «отложена» и отсчёт — только пока задача ждёт
+ * назначенного времени. У завершённой задачи расписание — единственный след
+ * того, что запуск был отложен.
+ */
+describe('P3: время старта и отложенный запуск', () => {
+  it('время старта видно у завершённой задачи', () => {
+    renderTable({
+      jobs: [job({ status: 'done', scheduledAt: '2026-01-01T09:30:00Z' })],
+      total: 1,
+    });
+    const start = byComponentId('zala.jobs.row.scheduled_start');
+    expect(start.textContent).toMatch(/^старт: \d{2}\.\d{2} \d{2}:\d{2}$/);
+    // Задача уже отработала: бейджа «отложена» и отсчёта нет.
+    expect(screen.queryByText('отложена')).toBeNull();
+  });
+
+  it('отложенная задача: бейдж «отложена», старт и обратный отсчёт', () => {
+    const later = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    renderTable({ jobs: [job({ status: 'pending', scheduledAt: later })], total: 1 });
+    expect(screen.getByText('отложена')).toBeTruthy();
+    expect(byComponentId('zala.jobs.row.scheduled_start').textContent).toMatch(/^старт: \d{2}\.\d{2} \d{2}:\d{2}$/);
+    expect(screen.getByText(/^через 2 ч/)).toBeTruthy();
+    // «ждёт воркера» отложенной задаче не показываем — она ждёт времени.
+    expect(screen.queryByText(/ждёт воркера/)).toBeNull();
+  });
+
+  it('без расписания строки старта нет', () => {
+    renderTable({ jobs: [job({ status: 'done' })], total: 1 });
+    expect(document.querySelector('[data-component-id="zala.jobs.row.scheduled_start"]')).toBeNull();
+  });
+});

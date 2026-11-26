@@ -146,6 +146,11 @@ export const CompareSheet = ({
   return (
     <div
       data-component-id="zala.runs.compare_sheet"
+      // P8-UI: лист — flex-колонка внутри прогона; без `flex`/`minHeight: 0`
+      // тело не сжимается и низ листа обрезается `overflow: hidden`.
+      // Инлайном, как в `RunRow.tsx`: css-проп emotion в jest не применяется,
+      // и сжатие листа иначе нечем проверить.
+      style={{ flex: 1, minHeight: 0 }}
       css={{
         position: 'absolute',
         inset: 0,
@@ -218,6 +223,9 @@ export const CompareSheet = ({
       ) : (
         <>
           <div
+            data-component-id="zala.runs.compare_sheet.body"
+            // P8-UI: тело забирает остаток высоты и прокручивается само.
+            style={{ flex: 1, minHeight: 0 }}
             css={{
               display: 'flex',
               flexDirection: 'column',

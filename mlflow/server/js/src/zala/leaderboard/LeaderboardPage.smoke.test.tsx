@@ -131,3 +131,49 @@ describe('LeaderboardPage', () => {
     expect(screen.queryByText('C')).toBeNull();
   });
 });
+
+/** Узел по `data-component-id` (GOTCHAS п.201: у div только он, не `componentId`). */
+const byComponentId = (componentId: string): HTMLElement => {
+  const node = document.querySelector<HTMLElement>(`[data-component-id="${componentId}"]`);
+  expect(node).not.toBeNull();
+  return node as HTMLElement;
+};
+
+/**
+ * P6: без кандидатов пересчитывать нечего — кнопка заблокирована и объясняет
+ * почему, вместо формы, в которой нечего запускать.
+ */
+describe('LeaderboardPage: пересчёт без кандидатов (P6)', () => {
+  beforeEach(() => {
+    mockState.runs = [];
+    mockState.delayMs = 0;
+    window.localStorage.clear();
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      let body: unknown = {};
+      if (url.includes('/candidates')) {
+        body = { candidates: [] };
+      } else if (url.includes('/ranking/manual')) {
+        body = { revision: 0, items: [] };
+      } else if (url.includes('/ranking/history')) {
+        body = { items: [] };
+      } else if (url.includes('/datasets')) {
+        body = { datasets: [] };
+      }
+      return { ok: true, status: 200, json: async () => body } as Response;
+    }) as unknown as typeof fetch;
+  });
+
+  it('кнопка disabled и видна подсказка «сначала прогоните судью»', async () => {
+    await renderPage();
+    await waitFor(() => expect((byComponentId('zala.leaderboard.recalc') as HTMLButtonElement).disabled).toBe(true));
+    expect(byComponentId('zala.leaderboard.recalc_hint').textContent).toMatch(/нет оценённых кандидатов/);
+  });
+
+  it('с кандидатами кнопка активна, подсказки нет', async () => {
+    mockFetch();
+    await renderPage();
+    await waitFor(() => expect((byComponentId('zala.leaderboard.recalc') as HTMLButtonElement).disabled).toBe(false));
+    expect(document.querySelector('[data-component-id="zala.leaderboard.recalc_hint"]')).toBeNull();
+  });
+});

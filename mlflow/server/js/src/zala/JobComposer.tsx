@@ -33,6 +33,51 @@ import {
 export const NEW_EXPERIMENT_VALUE = '__new__';
 
 /**
+ * P2: ось O5 — единственный локальный таск, где роль `judge` из конфига
+ * прогона читает сам таск (`tasks/o5_planning.py`). У остальных осей запись
+ * `DATASET_ROLES` — описание для подсказки, а не работающая роль: судья
+ * молча ничего не делает (job 584626b5: o1_knowledge, judge-метрик 0).
+ */
+export const O5_DATASET = 'o5_planning';
+
+/**
+ * Таски, для которых роль `judge` реально работает.
+ *
+ * Источник — реестр датасетов (`/datasets`: `tasks` + `roles`), а не список
+ * имён в коде: O5-таски берутся из записи оси O5, внешние датасеты с ролью
+ * `judge` (hle) читают её своим скорером.
+ */
+export const judgeRoleTasks = (
+  externalDatasets: ZalaDatasetSummary[],
+  localTaskDatasets: ZalaDatasetSummary[],
+): Set<string> => {
+  const tasks = new Set<string>();
+  for (const item of externalDatasets) {
+    // Внешний датасет — сам таск: роль читает его скорер (hle: graders=["judge"]).
+    if (item.roles['judge']) {
+      tasks.add(item.name);
+    }
+  }
+  for (const item of localTaskDatasets) {
+    // Локальная ось: роль читает только O5 (см. O5_DATASET).
+    if (item.name !== O5_DATASET || !item.roles['judge']) {
+      continue;
+    }
+    for (const task of item.tasks) {
+      tasks.add(task);
+    }
+  }
+  return tasks;
+};
+
+/** Имена тасков из выбора формы: `датасет::таск` -> таск, иначе сам пункт. */
+const selectedTaskNames = (selection: string[]): string[] =>
+  selection.map((name) => {
+    const parts = name.split('::');
+    return parts.length > 1 ? parts[1] : name;
+  });
+
+/**
  * Уровни reasoning (Ф5.1). `auto` — не передавать: Inspect такого уровня не
  * знает; `minimal` сервис принимает, но в UI не показываем.
  */
@@ -231,6 +276,15 @@ export const JobComposer = ({
   const isGroupRun = groupPairCount >= 2;
   // W5C §11.2: поля стресс-теста видны только при выборе longctx_stress.
   const isLongctx = isLongctxSelected(selection);
+
+  // P2: роль судьи выбрана, но выбранный таск её не читает — судейство
+  // прогона запускается отдельным действием «Оценить прогон».
+  const judgeTasks = useMemo(
+    () => judgeRoleTasks(externalDatasets, localTaskDatasets),
+    [externalDatasets, localTaskDatasets],
+  );
+  const judgeRoleIgnored =
+    Boolean(modelRoles['judge']) && selectedTaskNames(selection).some((task) => !judgeTasks.has(task));
 
   const estimateText = estimate
     ? `≈ ${Number(estimate.minutes.toFixed(2))} мин (${estimate.source === 'history' ? 'история' : 'оценка'})`
@@ -615,6 +669,16 @@ export const JobComposer = ({
                 ))}
               </Stack>
             </Field>
+          ) : null}
+
+          {/* P2: роль `judge` читают только O5-таски. Для остальных она
+              молча ничего не делает — говорим об этом до отправки. */}
+          {judgeRoleIgnored ? (
+            <div data-component-id="zala.jobs.form.judge_role_hint">
+              <Text tone="muted" size="caption">
+                судья применится только к O5; чтобы оценить прогон — «Оценить прогон»
+              </Text>
+            </div>
           ) : null}
 
           {/* §2 спеки 2026-11-10: осознанное разрешение судье оценивать свою

@@ -645,9 +645,23 @@ export const LeaderboardPage = (): JSX.Element => {
           <Button componentId="zala.leaderboard.hidden_toggle" onClick={() => setShowHidden((value) => !value)}>
             {`Скрытые (${hiddenCandidates.length})`}
           </Button>
-          <Button componentId="zala.leaderboard.recalc" type="primary" onClick={() => setRecalcOpen((value) => !value)}>
+          {/* P6: пересчёт без кандидатов — тупик: форма открывается, но
+              запускать нечего. Блокируем кнопку и говорим, что делать. */}
+          <Button
+            componentId="zala.leaderboard.recalc"
+            type="primary"
+            disabled={candidates.length === 0}
+            onClick={() => setRecalcOpen((value) => !value)}
+          >
             Пересчитать рейтинг
           </Button>
+          {candidates.length === 0 ? (
+            <div data-component-id="zala.leaderboard.recalc_hint">
+              <Typography.Text size="sm" css={{ color: theme.colors.textSecondary }}>
+                нет оценённых кандидатов — сначала прогоните судью
+              </Typography.Text>
+            </div>
+          ) : null}
         </div>
       </div>
 

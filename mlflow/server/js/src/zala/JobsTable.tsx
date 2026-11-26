@@ -152,6 +152,20 @@ const formatDateParts = (value: string | null): { date: string; time: string } =
 /** Сколько живёт «свежесть» группы: моложе суток — раскрыта по умолчанию (спека §5.3). */
 const FRESH_GROUP_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * P3: «DD.MM HH:MM» для строки «старт: …» — дата без года и время без секунд.
+ *
+ * Собирается из `formatDateParts`, чтобы формат даты/времени оставался одним
+ * (`ru-RU`, двузначные части) и не расходился с колонкой «создана».
+ */
+const formatStartParts = (value: string | null): string => {
+  const { date, time } = formatDateParts(value);
+  if (date === '—' || !time) {
+    return '';
+  }
+  return `${date.slice(0, 5)} ${time.slice(0, 5)}`;
+};
+
 /** Статусы, при которых группа раскрыта по умолчанию (спека §5.3). */
 const ACTIVE_GROUP_STATUSES = ['pending', 'running'] as const;
 
@@ -744,9 +758,9 @@ export const JobsTable = ({
     const nested = Boolean(job.groupId) && expandedGroupIds.has(job.groupId as string);
     const scheduledDate = job.scheduledAt ? new Date(job.scheduledAt) : null;
     const scheduledLater = job.status === 'pending' && Boolean(scheduledDate && scheduledDate.getTime() > Date.now());
-    const scheduledTime = scheduledDate
-      ? scheduledDate.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
-      : '';
+    // P3: время старта видно у любой задачи с расписанием, а не только у
+    // отложенной: у завершённой задачи это единственный след расписания.
+    const scheduledStart = formatStartParts(job.scheduledAt);
     const countdown = scheduledDate ? formatCountdown(scheduledDate.getTime() - Date.now()) : '';
     return (
       <div
@@ -856,12 +870,19 @@ export const JobsTable = ({
                 ) : null}
               </>
             ) : null}
-            {/* Ф9 V4: отложенная задача — бейдж «отложена» и одна строка
-              «14:30 · через 2 ч»; «ждёт воркера» в этом случае не нужен. */}
-            {scheduledLater ? (
-              <span css={{ fontSize: t.fontSize.caption, color: t.color.warn }}>
-                {scheduledTime} · {countdown}
+            {/* P3: «старт: DD.MM HH:MM» — у любой задачи с расписанием. */}
+            {scheduledStart ? (
+              <span
+                data-component-id="zala.jobs.row.scheduled_start"
+                css={{ fontSize: t.fontSize.caption, color: t.color.muted }}
+              >
+                старт: {scheduledStart}
               </span>
+            ) : null}
+            {/* Ф9 V4: отложенная задача — бейдж «отложена» и обратный отсчёт;
+              «ждёт воркера» в этом случае не нужен. */}
+            {scheduledLater ? (
+              <span css={{ fontSize: t.fontSize.caption, color: t.color.warn }}>{countdown}</span>
             ) : job.status === 'pending' ? (
               <span css={{ fontSize: t.fontSize.caption, color: t.color.muted }}>
                 {job.queueAhead > 0 ? `ждёт воркера · ${job.queueAhead} впереди` : 'ждёт воркера'}
